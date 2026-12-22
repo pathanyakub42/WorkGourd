@@ -1,0 +1,6 @@
+{
+  "name": "WorkGuard",
+  "description": "Business mobile fleet manager and app policy controller to organize company phones, lock distracting apps, and run a focused employee work launcher.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

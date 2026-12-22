@@ -1,0 +1,32 @@
+<resources>
+    <string name="app_name">WorkGuard</string>
+    <string name="device_admin_label">WorkGuard Device Policy</string>
+    <string name="device_admin_description">Allows your business IT administrator to manage work-app access and suspend restricted apps on company-owned devices provisioned in Device Owner mode.</string>
+
+    <!-- Navigation -->
+    <string name="nav_overview">Overview</string>
+    <string name="nav_apps">App Lock</string>
+    <string name="nav_fleet">Fleet</string>
+    <string name="nav_setup">Admin</string>
+
+    <!-- Statuses -->
+    <string name="status_device_owner_active">Device Owner Active</string>
+    <string name="status_standard_mode">Standard Mode</string>
+    <string name="status_locked">Locked</string>
+    <string name="status_allowed">Allowed</string>
+
+    <!-- Common Actions -->
+    <string name="action_cancel">Cancel</string>
+    <string name="action_save">Save</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_close">Close</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_confirm">Confirm</string>
+    <string name="action_unlock">Unlock</string>
+    <string name="action_add_device">Add Device</string>
+    <string name="action_add_app">Add Custom App</string>
+    <string name="action_work_mode">Open Work Mode</string>
+    <string name="action_apply_policy">Apply OS Policy</string>
+    <string name="action_copy_command">Copy Command</string>
+    <string name="action_refresh_status">Refresh Status</string>
+</resources>
