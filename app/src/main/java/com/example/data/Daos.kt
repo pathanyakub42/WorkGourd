@@ -16,6 +16,9 @@ interface ManagedAppDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(rules: List<ManagedAppRule>)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertMissing(rules: List<ManagedAppRule>)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(rule: ManagedAppRule)
 

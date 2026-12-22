@@ -3,13 +3,9 @@ package com.example.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.FleetDevice
-import com.example.data.ManagedAppRule
 import com.example.data.WorkGuardDatabase
-import com.example.data.WorkGuardRepository
 import com.example.policy.DeviceOwnerManager
 import com.example.policy.DeviceOwnerStatus
-import com.example.policy.NetworkRestrictionsConfig
 import com.example.policy.PolicyApplyResult
 import com.example.security.PinSecurityManager
 import com.example.security.PinVerifyResult
@@ -24,24 +20,15 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-enum class AdminTab {
-    CONTROLS,
-    APPS,
-}
-
 sealed interface PinModalMode {
     data object SetupPin : PinModalMode
     data object ChangePin : PinModalMode
-    data object UnlockWorkMode : PinModalMode
+    data object OpenAdminSheet : PinModalMode
     data object ConfirmReleaseOwner : PinModalMode
     data object ConfirmRemovePin : PinModalMode
 }
 
 data class WorkGuardUiState(
-    val selectedTab: AdminTab = AdminTab.CONTROLS,
-    val appRules: List<ManagedAppRule> = emptyList(),
-    val installedPackages: Set<String> = emptySet(),
-    val fleetDevices: List<FleetDevice> = emptyList(),
     val securitySettings: SecuritySettings = SecuritySettings(),
     val deviceOwnerStatus: DeviceOwnerStatus = DeviceOwnerStatus(
         isDeviceOwner = false,
@@ -49,244 +36,147 @@ data class WorkGuardUiState(
         provisioningCommand = "",
         componentShortName = "",
     ),
+    val lockedAppsCount: Int = 0,
+    val lastSyncSummary: String? = null,
     val pinModalMode: PinModalMode? = null,
     val pinError: String? = null,
-    val appSearchQuery: String = "",
-    val isApplyingPolicy: Boolean = false,
     val showSetupSheet: Boolean = false,
-) {
-    val lockedCount: Int get() = appRules.count { it.isLocked }
-    val allowedCount: Int get() = appRules.count { !it.isLocked }
-    val activeLocksCount: Int
-        get() = listOf(
-            securitySettings.blockAirplaneMode,
-            securitySettings.blockLocationChanges,
-            securitySettings.blockWifiChanges,
-            securitySettings.blockMobileDataChanges,
-            securitySettings.uninstallProtectionRequested,
-        ).count { it }
-}
+)
 
-private data class TransientUiState(
-    val selectedTab: AdminTab = AdminTab.CONTROLS,
-    val installedPackages: Set<String> = emptySet(),
+private data class TransientState(
     val deviceOwnerStatus: DeviceOwnerStatus,
+    val lastSyncSummary: String? = null,
     val pinModalMode: PinModalMode? = null,
     val pinError: String? = null,
-    val appSearchQuery: String = "",
-    val isApplyingPolicy: Boolean = false,
     val showSetupSheet: Boolean = false,
 )
 
 class WorkGuardViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val database = WorkGuardDatabase.getInstance(application)
-    private val repository = WorkGuardRepository(application, database)
     private val pinManager = PinSecurityManager(application)
     private val deviceOwnerManager = DeviceOwnerManager(application)
 
+    private val builtInCatalog = WorkGuardDatabase.DEFAULT_APP_CATALOG
+    private val lockedPackages = builtInCatalog.filter { it.isLocked }.map { it.packageName }
+    private val allowedPackages = builtInCatalog.filter { !it.isLocked }.map { it.packageName }
+
     private val transientState = MutableStateFlow(
-        TransientUiState(deviceOwnerStatus = deviceOwnerManager.getStatus()),
+        TransientState(deviceOwnerStatus = deviceOwnerManager.getStatus()),
     )
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
     val uiState: StateFlow<WorkGuardUiState> = combine(
-        repository.appRules,
-        repository.fleetDevices,
         pinManager.settingsFlow,
         transientState,
-    ) { rules, devices, security, transient ->
+    ) { security, transient ->
         WorkGuardUiState(
-            selectedTab = transient.selectedTab,
-            appRules = rules,
-            installedPackages = transient.installedPackages,
-            fleetDevices = devices,
             securitySettings = security,
             deviceOwnerStatus = transient.deviceOwnerStatus,
+            lockedAppsCount = lockedPackages.size,
+            lastSyncSummary = transient.lastSyncSummary,
             pinModalMode = transient.pinModalMode,
             pinError = transient.pinError,
-            appSearchQuery = transient.appSearchQuery,
-            isApplyingPolicy = transient.isApplyingPolicy,
             showSetupSheet = transient.showSetupSheet,
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
-        initialValue = WorkGuardUiState(deviceOwnerStatus = deviceOwnerManager.getStatus()),
+        initialValue = WorkGuardUiState(
+            deviceOwnerStatus = deviceOwnerManager.getStatus(),
+            lockedAppsCount = lockedPackages.size,
+        ),
     )
 
     init {
-        viewModelScope.launch {
-            repository.ensureDefaultCatalogSeeded()
-            repository.ensureTwoDevicesInitialized()
-            refreshStatus()
+        autoApplyIfOwner()
+    }
+
+    fun refreshAndApply() {
+        val status = deviceOwnerManager.getStatus()
+        transientState.value = transientState.value.copy(deviceOwnerStatus = status)
+        if (status.isDeviceOwner) {
+            applyBuiltInPolicyInternal()
+        } else {
+            _messages.tryEmit("Standard Mode — run Device Owner command once.")
         }
-        viewModelScope.launch {
-            repository.appRules.collect { rules ->
-                val installed = repository.getInstalledPackageSet(rules)
-                transientState.value = transientState.value.copy(installedPackages = installed)
+    }
+
+    private fun autoApplyIfOwner() {
+        val status = deviceOwnerManager.getStatus()
+        transientState.value = transientState.value.copy(deviceOwnerStatus = status)
+        if (status.isDeviceOwner) {
+            applyBuiltInPolicyInternal()
+        }
+    }
+
+    private fun applyBuiltInPolicyInternal() {
+        val result = deviceOwnerManager.applyBuiltInPolicy(lockedPackages, allowedPackages)
+        val status = deviceOwnerManager.getStatus()
+        when (result) {
+            is PolicyApplyResult.Applied -> {
+                val msg = "${result.suspendedCount} apps locked • ${result.restrictionsEnabled} system rules active"
+                transientState.value = transientState.value.copy(
+                    deviceOwnerStatus = status,
+                    lastSyncSummary = msg,
+                )
+            }
+            PolicyApplyResult.NotDeviceOwner -> {
+                transientState.value = transientState.value.copy(
+                    deviceOwnerStatus = status,
+                    lastSyncSummary = null,
+                )
+            }
+            is PolicyApplyResult.Error -> {
+                transientState.value = transientState.value.copy(deviceOwnerStatus = status)
+                _messages.tryEmit(result.message)
             }
         }
     }
 
-    fun selectTab(tab: AdminTab) {
-        transientState.value = transientState.value.copy(selectedTab = tab)
-    }
-
-    fun updateAppSearch(query: String) {
-        transientState.value = transientState.value.copy(appSearchQuery = query)
-    }
-
-    fun openSetupSheet() {
-        refreshStatus()
-        transientState.value = transientState.value.copy(showSetupSheet = true)
+    fun requestAdminAccess() {
+        if (uiState.value.securitySettings.hasAdminPin) {
+            transientState.value = transientState.value.copy(
+                pinModalMode = PinModalMode.OpenAdminSheet,
+                pinError = null,
+            )
+        } else {
+            refreshAndApply()
+            transientState.value = transientState.value.copy(showSetupSheet = true)
+        }
     }
 
     fun closeSetupSheet() {
         transientState.value = transientState.value.copy(showSetupSheet = false)
     }
 
-    fun refreshStatus() {
-        val status = deviceOwnerManager.getStatus()
-        val installed = repository.getInstalledPackageSet(uiState.value.appRules)
+    fun requestReleaseOwner() {
+        if (uiState.value.securitySettings.hasAdminPin) {
+            openPinModal(PinModalMode.ConfirmReleaseOwner)
+        } else {
+            executeReleaseOwnerOrAdmin()
+        }
+    }
+
+    private fun executeReleaseOwnerOrAdmin() {
+        val currentStatus = deviceOwnerManager.getStatus()
+        val res = if (currentStatus.isDeviceOwner) {
+            deviceOwnerManager.releaseAllAndClearDeviceOwner(builtInCatalog.map { it.packageName })
+        } else {
+            deviceOwnerManager.removeActiveAdmin()
+        }
+        val updated = deviceOwnerManager.getStatus()
         transientState.value = transientState.value.copy(
-            deviceOwnerStatus = status,
-            installedPackages = installed,
+            deviceOwnerStatus = updated,
+            lastSyncSummary = null,
+            showSetupSheet = false,
         )
-    }
-
-    fun toggleAppLock(rule: ManagedAppRule) {
-        viewModelScope.launch {
-            val newLocked = !rule.isLocked
-            repository.setAppLocked(rule.packageName, rule.appName, newLocked)
-            if (deviceOwnerManager.getStatus().isDeviceOwner) {
-                applyOsPolicyInternal(silentIfNotOwner = true)
-            }
+        if (res.isSuccess) {
+            _messages.tryEmit("All locks removed — app is now normal")
+        } else {
+            _messages.tryEmit(res.exceptionOrNull()?.message ?: "Release failed")
         }
-    }
-
-    fun addCustomApp(appName: String, packageName: String, category: String, locked: Boolean, isWorkApp: Boolean) {
-        val cleanName = appName.trim()
-        val cleanPkg = packageName.trim()
-        if (cleanName.isEmpty() || !cleanPkg.contains('.') || cleanPkg.contains(' ')) {
-            _messages.tryEmit("Valid app name & package name enter karein.")
-            return
-        }
-        viewModelScope.launch {
-            repository.addCustomApp(cleanPkg, cleanName, category, locked, isWorkApp)
-            refreshStatus()
-            _messages.tryEmit("$cleanName added")
-        }
-    }
-
-    fun deleteCustomApp(rule: ManagedAppRule) {
-        viewModelScope.launch {
-            repository.deleteCustomApp(rule)
-            _messages.tryEmit("${rule.appName} removed")
-        }
-    }
-
-    fun toggleAirplaneLock(enabled: Boolean) {
-        viewModelScope.launch {
-            pinManager.setBlockAirplaneMode(enabled)
-            if (deviceOwnerManager.getStatus().isDeviceOwner) applyOsPolicyInternal(silentIfNotOwner = true)
-        }
-    }
-
-    fun toggleLocationLock(enabled: Boolean) {
-        viewModelScope.launch {
-            pinManager.setBlockLocationChanges(enabled)
-            if (deviceOwnerManager.getStatus().isDeviceOwner) applyOsPolicyInternal(silentIfNotOwner = true)
-        }
-    }
-
-    fun toggleWifiLock(enabled: Boolean) {
-        viewModelScope.launch {
-            pinManager.setBlockWifiChanges(enabled)
-            if (deviceOwnerManager.getStatus().isDeviceOwner) applyOsPolicyInternal(silentIfNotOwner = true)
-        }
-    }
-
-    fun toggleMobileDataLock(enabled: Boolean) {
-        viewModelScope.launch {
-            pinManager.setBlockMobileDataChanges(enabled)
-            if (deviceOwnerManager.getStatus().isDeviceOwner) applyOsPolicyInternal(silentIfNotOwner = true)
-        }
-    }
-
-    fun toggleUninstallProtection(enabled: Boolean) {
-        viewModelScope.launch {
-            pinManager.setUninstallProtectionRequested(enabled)
-            if (deviceOwnerManager.getStatus().isDeviceOwner) {
-                deviceOwnerManager.setUninstallProtection(enabled)
-            }
-        }
-    }
-
-    fun applyOsPolicy() {
-        viewModelScope.launch {
-            applyOsPolicyInternal(silentIfNotOwner = false)
-        }
-    }
-
-    private suspend fun applyOsPolicyInternal(silentIfNotOwner: Boolean) {
-        transientState.value = transientState.value.copy(isApplyingPolicy = true)
-        val current = uiState.value
-        val locked = current.appRules.filter { it.isLocked }.map { it.packageName }
-        val allowed = current.appRules.filter { !it.isLocked }.map { it.packageName }
-        val restrictions = NetworkRestrictionsConfig(
-            blockAirplaneMode = current.securitySettings.blockAirplaneMode,
-            blockLocationChanges = current.securitySettings.blockLocationChanges,
-            blockWifiChanges = current.securitySettings.blockWifiChanges,
-            blockMobileDataChanges = current.securitySettings.blockMobileDataChanges,
-            blockUninstall = current.securitySettings.uninstallProtectionRequested,
-        )
-        val result = deviceOwnerManager.applyFullPolicy(locked, allowed, restrictions)
-        val status = deviceOwnerManager.getStatus()
-        transientState.value = transientState.value.copy(
-            deviceOwnerStatus = status,
-            isApplyingPolicy = false,
-        )
-        when (result) {
-            is PolicyApplyResult.Applied -> {
-                val extra = if (result.skippedApiRestrictions > 0) " (${result.skippedApiRestrictions} need Android 9+)" else ""
-                _messages.tryEmit("Applied: ${result.suspendedCount} apps locked, ${result.restrictionsEnabled} system locks$extra")
-            }
-            PolicyApplyResult.NotDeviceOwner -> {
-                if (!silentIfNotOwner) {
-                    _messages.tryEmit("Pehle Device Owner setup karein (Settings icon).")
-                }
-            }
-            is PolicyApplyResult.Error -> _messages.tryEmit(result.message)
-        }
-    }
-
-    fun saveDevice(device: FleetDevice) {
-        viewModelScope.launch {
-            repository.saveDevice(device)
-            _messages.tryEmit("${device.deviceCode} saved")
-        }
-    }
-
-    fun enterWorkMode() {
-        viewModelScope.launch {
-            if (!uiState.value.securitySettings.hasAdminPin) {
-                _messages.tryEmit("Pehle Admin PIN set karein.")
-                openPinModal(PinModalMode.SetupPin)
-                return@launch
-            }
-            pinManager.setWorkModeActive(true)
-        }
-    }
-
-    fun requestExitWorkMode() {
-        if (!uiState.value.securitySettings.hasAdminPin) {
-            viewModelScope.launch { pinManager.setWorkModeActive(false) }
-            return
-        }
-        openPinModal(PinModalMode.UnlockWorkMode)
     }
 
     fun openPinModal(mode: PinModalMode) {
@@ -323,21 +213,16 @@ class WorkGuardViewModel(application: Application) : AndroidViewModel(applicatio
                 PinVerifyResult.Success -> {
                     transientState.value = transientState.value.copy(pinModalMode = null, pinError = null)
                     when (mode) {
-                        PinModalMode.UnlockWorkMode -> pinManager.setWorkModeActive(false)
+                        PinModalMode.OpenAdminSheet -> {
+                            refreshAndApply()
+                            transientState.value = transientState.value.copy(showSetupSheet = true)
+                        }
                         PinModalMode.ConfirmRemovePin -> {
                             pinManager.removeAdminPin()
                             _messages.tryEmit("Admin PIN removed")
                         }
                         PinModalMode.ConfirmReleaseOwner -> {
-                            val allPkgs = uiState.value.appRules.map { it.packageName }
-                            val res = deviceOwnerManager.releaseAllAndClearDeviceOwner(allPkgs)
-                            refreshStatus()
-                            if (res.isSuccess) {
-                                pinManager.setUninstallProtectionRequested(false)
-                                _messages.tryEmit("Device Owner released & all settings restored")
-                            } else {
-                                _messages.tryEmit(res.exceptionOrNull()?.message ?: "Release failed")
-                            }
+                            executeReleaseOwnerOrAdmin()
                         }
                         else -> Unit
                     }
@@ -356,16 +241,6 @@ class WorkGuardViewModel(application: Application) : AndroidViewModel(applicatio
                     transientState.value = transientState.value.copy(pinModalMode = null, pinError = null)
                 }
             }
-        }
-    }
-
-    fun launchAllowedApp(rule: ManagedAppRule) {
-        if (rule.isLocked) {
-            _messages.tryEmit("${rule.appName} blocked hai.")
-            return
-        }
-        if (!repository.launchApp(rule.packageName)) {
-            _messages.tryEmit("${rule.appName} is phone me installed nahi hai.")
         }
     }
 }

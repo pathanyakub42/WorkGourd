@@ -362,9 +362,9 @@ fun PinDialog(
             "Enter a new 4 to 6 digit PIN. It is stored securely with a salted hash.",
             "Update PIN",
         )
-        PinModalMode.UnlockWorkMode -> Triple(
+        PinModalMode.OpenAdminSheet -> Triple(
             "Admin Unlock",
-            "Enter the Admin PIN to exit Work Mode and return to the policy console.",
+            "Enter your Admin PIN to open setup and release options.",
             "Unlock",
         )
         PinModalMode.ConfirmReleaseOwner -> Triple(

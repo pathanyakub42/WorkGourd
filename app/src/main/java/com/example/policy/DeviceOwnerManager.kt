@@ -4,6 +4,7 @@ import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.os.Build
+import android.os.Bundle
 import android.os.UserManager
 
 data class DeviceOwnerStatus(
@@ -11,14 +12,6 @@ data class DeviceOwnerStatus(
     val isAdminActive: Boolean,
     val provisioningCommand: String,
     val componentShortName: String,
-)
-
-data class NetworkRestrictionsConfig(
-    val blockAirplaneMode: Boolean,
-    val blockLocationChanges: Boolean,
-    val blockWifiChanges: Boolean,
-    val blockMobileDataChanges: Boolean,
-    val blockUninstall: Boolean,
 )
 
 sealed interface PolicyApplyResult {
@@ -36,8 +29,8 @@ sealed interface PolicyApplyResult {
 
 /**
  * Wraps official Android Enterprise DevicePolicyManager APIs.
- * Every privileged operation transparently checks isDeviceOwnerApp() first and clears
- * all restrictions when the admin releases Device Owner mode.
+ * All built-in company policies are applied together when provisioned as Device Owner,
+ * and every single restriction is cleanly reversed when the admin releases Device Owner mode.
  */
 class DeviceOwnerManager(private val context: Context) {
 
@@ -46,6 +39,18 @@ class DeviceOwnerManager(private val context: Context) {
 
     val adminComponent: ComponentName =
         ComponentName(context, BusinessDeviceAdminReceiver::class.java)
+
+    companion object {
+        private const val CHROME_PACKAGE = "com.android.chrome"
+
+        const val FOCUS_MESSAGE_SHORT =
+            "Please focus on work • कृपया काम पर ध्यान दें • કૃપા કરીને કામ પર ધ્યાન આપો"
+
+        const val FOCUS_MESSAGE_LONG =
+            "Please focus on work. This app or option is locked by company policy.\n" +
+                "कृपया काम पर ध्यान दें। यह ऐप या ऑप्शन कंपनी नीति से लॉक है।\n" +
+                "કૃપા કરીને કામ પર ધ્યાન આપો. આ એપ અથવા ઓપ્શન કંપની નીતિથી લૉક છે."
+    }
 
     fun getStatus(): DeviceOwnerStatus {
         val pkg = context.packageName
@@ -59,10 +64,9 @@ class DeviceOwnerManager(private val context: Context) {
         )
     }
 
-    fun applyFullPolicy(
+    fun applyBuiltInPolicy(
         lockedPackages: List<String>,
         allowedPackages: List<String>,
-        restrictions: NetworkRestrictionsConfig,
     ): PolicyApplyResult {
         if (!dpm.isDeviceOwnerApp(context.packageName)) {
             return PolicyApplyResult.NotDeviceOwner
@@ -82,69 +86,59 @@ class DeviceOwnerManager(private val context: Context) {
             val lockTaskAllow = (safeAllowed.toList() + context.packageName).distinct().toTypedArray()
             dpm.setLockTaskPackages(adminComponent, lockTaskAllow)
 
-            val (enabledCount, skippedCount) = applyUserRestrictionsInternal(restrictions)
-            dpm.setUninstallBlocked(adminComponent, context.packageName, restrictions.blockUninstall)
+            var enabled = 0
+            var skipped = 0
+
+            // Block Wi-Fi & mobile network changes (API 21+)
+            dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_WIFI)
+            enabled++
+            dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS)
+            enabled++
+
+            // Block installing APKs from Chrome / Files / unknown sources
+            dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
+            enabled++
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY)
+                enabled++
+            }
+
+            // Block Airplane Mode & Location changes (API 28+)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_AIRPLANE_MODE)
+                dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_LOCATION)
+                enabled += 2
+            } else {
+                skipped += 2
+            }
+
+            // Block Chrome Incognito + force SafeSearch + filter adult sites
+            val chromeBundle = Bundle().apply {
+                putInt("IncognitoModeAvailability", 1)
+                putBoolean("ForceGoogleSafeSearch", true)
+                putInt("SafeSitesFilterBehavior", 1)
+            }
+            dpm.setApplicationRestrictions(adminComponent, CHROME_PACKAGE, chromeBundle)
+            enabled++
+
+            // Prevent uninstalling WorkGuard until Admin Release
+            dpm.setUninstallBlocked(adminComponent, context.packageName, true)
+
+            // Trilingual IT admin message for restricted settings/options
+            dpm.setShortSupportMessage(adminComponent, FOCUS_MESSAGE_SHORT)
+            dpm.setLongSupportMessage(adminComponent, FOCUS_MESSAGE_LONG)
 
             PolicyApplyResult.Applied(
                 suspendedCount = (safeLocked.size - failed.count { it in safeLocked }).coerceAtLeast(0),
                 unsuspendedCount = (safeAllowed.size - failed.count { it in safeAllowed }).coerceAtLeast(0),
-                restrictionsEnabled = enabledCount,
-                skippedApiRestrictions = skippedCount,
+                restrictionsEnabled = enabled,
+                skippedApiRestrictions = skipped,
                 failedPackages = failed.distinct(),
             )
         } catch (e: SecurityException) {
             PolicyApplyResult.Error(e.message ?: "Device Owner permission denied.")
         } catch (e: Exception) {
             PolicyApplyResult.Error(e.message ?: "Unable to apply policy.")
-        }
-    }
-
-    private fun applyUserRestrictionsInternal(config: NetworkRestrictionsConfig): Pair<Int, Int> {
-        var enabled = 0
-        var skipped = 0
-
-        // Wi-Fi settings lock (API 21+)
-        setRestriction(UserManager.DISALLOW_CONFIG_WIFI, config.blockWifiChanges)
-        if (config.blockWifiChanges) enabled++
-
-        // Mobile network settings lock (API 21+)
-        setRestriction(UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS, config.blockMobileDataChanges)
-        if (config.blockMobileDataChanges) enabled++
-
-        // Airplane mode lock (API 28+)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            setRestriction(UserManager.DISALLOW_AIRPLANE_MODE, config.blockAirplaneMode)
-            if (config.blockAirplaneMode) enabled++
-        } else if (config.blockAirplaneMode) {
-            skipped++
-        }
-
-        // Location settings lock (API 28+)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            setRestriction(UserManager.DISALLOW_CONFIG_LOCATION, config.blockLocationChanges)
-            if (config.blockLocationChanges) enabled++
-        } else if (config.blockLocationChanges) {
-            skipped++
-        }
-
-        return enabled to skipped
-    }
-
-    private fun setRestriction(key: String, enable: Boolean) {
-        if (enable) {
-            dpm.addUserRestriction(adminComponent, key)
-        } else {
-            dpm.clearUserRestriction(adminComponent, key)
-        }
-    }
-
-    fun setUninstallProtection(enabled: Boolean): Boolean {
-        if (!dpm.isDeviceOwnerApp(context.packageName)) return false
-        return try {
-            dpm.setUninstallBlocked(adminComponent, context.packageName, enabled)
-            true
-        } catch (_: Exception) {
-            false
         }
     }
 
@@ -159,14 +153,32 @@ class DeviceOwnerManager(private val context: Context) {
             }
             dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_WIFI)
             dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS)
+            dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY)
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_AIRPLANE_MODE)
                 dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_LOCATION)
             }
+            dpm.setApplicationRestrictions(adminComponent, CHROME_PACKAGE, Bundle())
             dpm.setUninstallBlocked(adminComponent, context.packageName, false)
             dpm.setLockTaskPackages(adminComponent, emptyArray())
+            dpm.setShortSupportMessage(adminComponent, null)
+            dpm.setLongSupportMessage(adminComponent, null)
             @Suppress("DEPRECATION")
             dpm.clearDeviceOwnerApp(context.packageName)
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun removeActiveAdmin(): Result<Unit> {
+        return try {
+            if (dpm.isAdminActive(adminComponent)) {
+                dpm.removeActiveAdmin(adminComponent)
+            }
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)

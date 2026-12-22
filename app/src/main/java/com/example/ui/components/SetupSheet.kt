@@ -41,12 +41,14 @@ fun SetupBottomSheet(
     state: WorkGuardUiState,
     onDismiss: () -> Unit,
     onOpenPinModal: (PinModalMode) -> Unit,
-    onRefreshStatus: () -> Unit,
+    onRefreshAndApply: () -> Unit,
+    onReleaseClick: () -> Unit,
     onCommandCopied: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val cs = MaterialTheme.colorScheme
     val isOwner = state.deviceOwnerStatus.isDeviceOwner
+    val isAdmin = state.deviceOwnerStatus.isAdminActive
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -71,13 +73,13 @@ fun SetupBottomSheet(
                     tint = cs.secondary,
                 )
                 Text(
-                    text = "Admin Setup",
+                    text = "Admin Controls",
                     style = MaterialTheme.typography.headlineSmall,
                     color = cs.onSurface,
                 )
             }
 
-            // PIN Section
+            // Admin PIN row
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = MaterialTheme.shapes.medium,
@@ -97,7 +99,7 @@ fun SetupBottomSheet(
                             color = cs.onSurface,
                         )
                         Text(
-                            text = "Locks Work Mode exit",
+                            text = "Protects this admin menu",
                             style = MaterialTheme.typography.bodySmall,
                             color = cs.onSurfaceVariant,
                         )
@@ -118,7 +120,7 @@ fun SetupBottomSheet(
                 }
             }
 
-            // Device Owner ADB Command
+            // Device Owner status + command / 1-click release
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -126,12 +128,16 @@ fun SetupBottomSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = if (isOwner) "Device Owner: Active" else "One-Time Phone Setup",
+                        text = when {
+                            isOwner -> "Device Owner: Active"
+                            isAdmin -> "Device Admin: Active"
+                            else -> "One-Time Setup"
+                        },
                         style = MaterialTheme.typography.titleSmall,
                         color = cs.onSurface,
                     )
                     OutlinedButton(
-                        onClick = onRefreshStatus,
+                        onClick = onRefreshAndApply,
                         modifier = Modifier.height(48.dp).testTag("sheet_refresh_status_button"),
                     ) {
                         Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -139,9 +145,20 @@ fun SetupBottomSheet(
                         Text("Check")
                     }
                 }
-                if (!isOwner) {
+                if (isOwner || isAdmin) {
+                    OutlinedButton(
+                        onClick = onReleaseClick,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = cs.error),
+                        border = BorderStroke(1.dp, cs.error.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("sheet_release_owner_button"),
+                    ) {
+                        Icon(Icons.Outlined.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (isOwner) "Release Device Owner & Unlock All" else "Remove Device Admin")
+                    }
+                } else {
                     Text(
-                        text = "Remove accounts temporarily (or reset), install WorkGuard, then run once via computer:",
+                        text = "Install WorkGuard on a fresh phone (no Google account), then run once:",
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant,
                     )
@@ -149,17 +166,11 @@ fun SetupBottomSheet(
                         command = state.deviceOwnerStatus.provisioningCommand,
                         onCopied = onCommandCopied,
                     )
-                } else {
-                    OutlinedButton(
-                        onClick = { onOpenPinModal(PinModalMode.ConfirmReleaseOwner) },
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = cs.error),
-                        border = BorderStroke(1.dp, cs.error.copy(alpha = 0.5f)),
-                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("sheet_release_owner_button"),
-                    ) {
-                        Icon(Icons.Outlined.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Release Device Owner & Unlock All")
-                    }
+                    Text(
+                        text = "Note: Once Device Owner is active, the 1-click \"Release & Unlock All\" button appears right here.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
                 }
             }
 
@@ -174,7 +185,7 @@ fun SetupBottomSheet(
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
-                    text = "No camera, mic, location, or storage permissions used.",
+                    text = "No camera, mic, or background location tracking.",
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.onSurfaceVariant,
                 )

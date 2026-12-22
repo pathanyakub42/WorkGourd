@@ -18,8 +18,9 @@ class WorkGuardRepository(
     val auditLogs: Flow<List<AuditLogEntry>> = auditDao.observeRecent()
 
     suspend fun ensureDefaultCatalogSeeded() {
-        if (appDao.count() == 0) {
-            appDao.insertAll(WorkGuardDatabase.DEFAULT_APP_CATALOG)
+        val wasEmpty = appDao.count() == 0
+        appDao.insertMissing(WorkGuardDatabase.DEFAULT_APP_CATALOG)
+        if (wasEmpty) {
             logAudit("Policy Catalog Ready", "Loaded ${WorkGuardDatabase.DEFAULT_APP_CATALOG.size} standard Android app policy definitions.", "Policy")
         }
     }

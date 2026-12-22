@@ -6,6 +6,7 @@
         <!-- Common apps managed by business policy -->
         <package android:name="com.google.android.youtube" />
         <package android:name="com.instagram.android" />
+        <package android:name="com.flipkart.android" />
         <package android:name="com.google.android.apps.nbu.files" />
         <package android:name="com.android.documentsui" />
         <package android:name="com.android.chrome" />

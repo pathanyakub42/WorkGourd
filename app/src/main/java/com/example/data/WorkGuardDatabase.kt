@@ -34,6 +34,7 @@ abstract class WorkGuardDatabase : RoomDatabase() {
             // Commonly restricted distraction/file apps requested for business security
             ManagedAppRule("com.google.android.youtube", "YouTube", AppCategory.VIDEO, isLocked = true),
             ManagedAppRule("com.instagram.android", "Instagram", AppCategory.SOCIAL, isLocked = true),
+            ManagedAppRule("com.flipkart.android", "Flipkart", AppCategory.CUSTOM, isLocked = true),
             ManagedAppRule("com.google.android.apps.nbu.files", "Files by Google", AppCategory.FILES, isLocked = true),
             ManagedAppRule("com.android.documentsui", "System Files", AppCategory.FILES, isLocked = true),
             ManagedAppRule("com.facebook.katana", "Facebook", AppCategory.SOCIAL, isLocked = true),
@@ -42,10 +43,10 @@ abstract class WorkGuardDatabase : RoomDatabase() {
             ManagedAppRule("com.twitter.android", "X (Twitter)", AppCategory.SOCIAL, isLocked = true),
             ManagedAppRule("com.google.android.play.games", "Play Games", AppCategory.GAMES, isLocked = true),
             ManagedAppRule("com.netflix.mediaclient", "Netflix", AppCategory.MEDIA, isLocked = true),
-            ManagedAppRule("com.spotify.music", "Spotify", AppCategory.MEDIA, isLocked = false),
+            ManagedAppRule("com.spotify.music", "Spotify", AppCategory.MEDIA, isLocked = true),
             ManagedAppRule("com.android.chrome", "Chrome Browser", AppCategory.BROWSER, isLocked = false),
-            ManagedAppRule("com.google.android.apps.photos", "Google Photos", AppCategory.FILES, isLocked = false),
-            ManagedAppRule("com.whatsapp", "WhatsApp", AppCategory.SOCIAL, isLocked = false),
+            ManagedAppRule("com.google.android.apps.photos", "Google Photos", AppCategory.FILES, isLocked = true),
+            ManagedAppRule("com.whatsapp", "WhatsApp", AppCategory.WORK, isLocked = false, isWorkApp = true),
             ManagedAppRule("org.telegram.messenger", "Telegram", AppCategory.SOCIAL, isLocked = true),
             // Core work apps allowed in Work Mode
             ManagedAppRule("com.google.android.dialer", "Phone", AppCategory.WORK, isLocked = false, isWorkApp = true),

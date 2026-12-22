@@ -29,11 +29,12 @@ data class SecuritySettings(
     val isWorkModeActive: Boolean = false,
     val activePreset: String = PolicyPreset.STRICT_WORK,
     val companyName: String = "My Business",
-    val uninstallProtectionRequested: Boolean = false,
+    val uninstallProtectionRequested: Boolean = true,
     val blockAirplaneMode: Boolean = true,
     val blockLocationChanges: Boolean = true,
     val blockWifiChanges: Boolean = true,
     val blockMobileDataChanges: Boolean = true,
+    val blockChromeIncognito: Boolean = true,
     val failedPinAttempts: Int = 0,
     val lockoutUntilEpochMs: Long = 0L,
 )
@@ -61,6 +62,7 @@ class PinSecurityManager(private val context: Context) {
         private val KEY_BLOCK_LOCATION = booleanPreferencesKey("block_location_changes")
         private val KEY_BLOCK_WIFI = booleanPreferencesKey("block_wifi_changes")
         private val KEY_BLOCK_MOBILE_DATA = booleanPreferencesKey("block_mobile_data_changes")
+        private val KEY_BLOCK_CHROME_INCOGNITO = booleanPreferencesKey("block_chrome_incognito")
         private val KEY_FAILED_ATTEMPTS = intPreferencesKey("failed_pin_attempts")
         private val KEY_LOCKOUT_UNTIL = longPreferencesKey("lockout_until_ms")
 
@@ -83,11 +85,12 @@ class PinSecurityManager(private val context: Context) {
             isWorkModeActive = prefs[KEY_WORK_MODE] ?: false,
             activePreset = prefs[KEY_ACTIVE_PRESET] ?: PolicyPreset.STRICT_WORK,
             companyName = prefs[KEY_COMPANY_NAME] ?: "My Business",
-            uninstallProtectionRequested = prefs[KEY_UNINSTALL_GUARD] ?: false,
+            uninstallProtectionRequested = prefs[KEY_UNINSTALL_GUARD] ?: true,
             blockAirplaneMode = prefs[KEY_BLOCK_AIRPLANE] ?: true,
             blockLocationChanges = prefs[KEY_BLOCK_LOCATION] ?: true,
             blockWifiChanges = prefs[KEY_BLOCK_WIFI] ?: true,
             blockMobileDataChanges = prefs[KEY_BLOCK_MOBILE_DATA] ?: true,
+            blockChromeIncognito = prefs[KEY_BLOCK_CHROME_INCOGNITO] ?: true,
             failedPinAttempts = prefs[KEY_FAILED_ATTEMPTS] ?: 0,
             lockoutUntilEpochMs = prefs[KEY_LOCKOUT_UNTIL] ?: 0L,
         )
@@ -190,6 +193,10 @@ class PinSecurityManager(private val context: Context) {
 
     suspend fun setBlockMobileDataChanges(enabled: Boolean) {
         ds.edit { prefs -> prefs[KEY_BLOCK_MOBILE_DATA] = enabled }
+    }
+
+    suspend fun setBlockChromeIncognito(enabled: Boolean) {
+        ds.edit { prefs -> prefs[KEY_BLOCK_CHROME_INCOGNITO] = enabled }
     }
 
     fun isValidPinFormat(pin: String): Boolean = pin.length in 4..6 && pin.all { it.isDigit() }
