@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -24,11 +26,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Shield
@@ -60,7 +67,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -86,11 +96,32 @@ fun OwnerConsoleScreen(
     var releaseTarget by remember { mutableStateOf<ManagedDeviceDoc?>(null) }
     var deleteTarget by remember { mutableStateOf<ManagedDeviceDoc?>(null) }
     var renameTarget by remember { mutableStateOf<ManagedDeviceDoc?>(null) }
+    var usbLockConfirmTarget by remember { mutableStateOf<ManagedDeviceDoc?>(null) }
+    var appControlsConfirmTarget by remember { mutableStateOf<ManagedDeviceDoc?>(null) }
+    var rebootConfirmTarget by remember { mutableStateOf<ManagedDeviceDoc?>(null) }
+    var appsScreenDeviceId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(cloudViewModel) {
         cloudViewModel.events.collect { msg ->
             snackbarHostState.showSnackbar(msg)
         }
+    }
+
+    val currentDevices = (devicesState as? CloudUiState.Success)?.data.orEmpty()
+    val activeAppsDevice = appsScreenDeviceId?.let { id -> currentDevices.firstOrNull { it.id == id } }
+    if (activeAppsDevice != null) {
+        InstalledAppsScreen(
+            device = activeAppsDevice,
+            isBusy = activeAppsDevice.id in busyIds,
+            onBack = { appsScreenDeviceId = null },
+            onRefreshApps = {
+                cloudViewModel.sendCommand(activeAppsDevice, RemoteCommand.REFRESH_APPS)
+            },
+            onSaveLockedPackages = { nextPackages ->
+                cloudViewModel.updatePolicy(activeAppsDevice, lockedPackages = nextPackages)
+            },
+        )
+        return
     }
 
     Scaffold(
@@ -241,16 +272,54 @@ fun OwnerConsoleScreen(
                                     onToggleUninstall = { enabled ->
                                         cloudViewModel.updatePolicy(device, blockUninstall = enabled)
                                     },
-                                    onTogglePackage = { pkg ->
-                                        val next = if (pkg in device.lockedPackages) {
-                                            device.lockedPackages - pkg
-                                        } else {
-                                            (device.lockedPackages + pkg).distinct()
-                                        }
-                                        cloudViewModel.updatePolicy(device, lockedPackages = next)
+                                    onToggleAirplaneMode = { enabled ->
+                                        cloudViewModel.updatePolicy(device, blockAirplaneMode = enabled)
                                     },
+                                    onToggleLocation = { enabled ->
+                                        cloudViewModel.updatePolicy(device, lockLocation = enabled)
+                                    },
+                                    onToggleUnknownInstalls = { enabled ->
+                                        cloudViewModel.updatePolicy(device, blockUnknownInstalls = enabled)
+                                    },
+                                    onToggleUsbDebugging = { enabled ->
+                                        if (enabled) {
+                                            usbLockConfirmTarget = device
+                                        } else {
+                                            cloudViewModel.updatePolicy(device, lockUsbDebugging = false)
+                                        }
+                                    },
+                                    onToggleAppControls = { enabled ->
+                                        if (enabled) {
+                                            appControlsConfirmTarget = device
+                                        } else {
+                                            cloudViewModel.updatePolicy(device, lockAppControls = false)
+                                        }
+                                    },
+                                    onToggleSafeBoot = { enabled ->
+                                        cloudViewModel.updatePolicy(device, blockSafeBoot = enabled)
+                                    },
+                                    onToggleAddAccounts = { enabled ->
+                                        cloudViewModel.updatePolicy(device, blockAddAccounts = enabled)
+                                    },
+                                    onToggleHotspot = { enabled ->
+                                        cloudViewModel.updatePolicy(device, blockHotspot = enabled)
+                                    },
+                                    onToggleUsbTransfer = { enabled ->
+                                        cloudViewModel.updatePolicy(device, blockUsbTransfer = enabled)
+                                    },
+                                    onToggleDateTime = { enabled ->
+                                        cloudViewModel.updatePolicy(device, blockDateTimeChange = enabled)
+                                    },
+                                    onToggleLiveLocation = { enabled ->
+                                        cloudViewModel.updatePolicy(device, shareLiveLocation = enabled)
+                                    },
+                                    onRefreshLocation = {
+                                        cloudViewModel.sendCommand(device, RemoteCommand.REFRESH_LOCATION)
+                                    },
+                                    onOpenInstalledApps = { appsScreenDeviceId = device.id },
                                     onApplyNow = { cloudViewModel.sendCommand(device, RemoteCommand.APPLY) },
                                     onLockScreen = { cloudViewModel.sendCommand(device, RemoteCommand.LOCK_SCREEN) },
+                                    onRequestReboot = { rebootConfirmTarget = device },
                                     onRequestRelease = { releaseTarget = device },
                                     onRequestRename = { renameTarget = device },
                                     onRequestDelete = { deleteTarget = device },
@@ -342,6 +411,79 @@ fun OwnerConsoleScreen(
             },
         )
     }
+
+    usbLockConfirmTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { usbLockConfirmTarget = null },
+            title = { Text("Lock USB Debugging?") },
+            text = {
+                Text("Turning this ON blocks ADB and USB debugging on ${target.deviceLabel}. Keep internet ON so you can turn it back OFF anytime from Owner Console.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        usbLockConfirmTarget = null
+                        cloudViewModel.updatePolicy(target, lockUsbDebugging = true)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = cs.error),
+                    modifier = Modifier.testTag("confirm_usb_lock_button"),
+                ) {
+                    Text("Lock USB")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { usbLockConfirmTarget = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    appControlsConfirmTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { appControlsConfirmTarget = null },
+            title = { Text("Block Force Stop & Clear Data?") },
+            text = {
+                Text("Prevents stopping or clearing app data in Settings on ${target.deviceLabel}, keeping WorkGuard running in the background. You can turn this OFF anytime from Owner Console.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        appControlsConfirmTarget = null
+                        cloudViewModel.updatePolicy(target, lockAppControls = true)
+                    },
+                    modifier = Modifier.testTag("confirm_app_controls_lock_button"),
+                ) {
+                    Text("Enable Lock")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { appControlsConfirmTarget = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    rebootConfirmTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { rebootConfirmTarget = null },
+            title = { Text("Reboot device?") },
+            text = {
+                Text("Remotely restart ${target.deviceLabel}? Background sync will resume automatically after boot.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        rebootConfirmTarget = null
+                        cloudViewModel.sendCommand(target, RemoteCommand.REBOOT)
+                    },
+                    modifier = Modifier.testTag("confirm_remote_reboot_button"),
+                ) {
+                    Text("Reboot")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { rebootConfirmTarget = null }) { Text("Cancel") }
+            },
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -353,9 +495,22 @@ private fun ManagedDeviceCard(
     onToggleWifiLock: (Boolean) -> Unit,
     onToggleChrome: (Boolean) -> Unit,
     onToggleUninstall: (Boolean) -> Unit,
-    onTogglePackage: (String) -> Unit,
+    onToggleAirplaneMode: (Boolean) -> Unit,
+    onToggleLocation: (Boolean) -> Unit,
+    onToggleUnknownInstalls: (Boolean) -> Unit,
+    onToggleUsbDebugging: (Boolean) -> Unit,
+    onToggleAppControls: (Boolean) -> Unit,
+    onToggleSafeBoot: (Boolean) -> Unit,
+    onToggleAddAccounts: (Boolean) -> Unit,
+    onToggleHotspot: (Boolean) -> Unit,
+    onToggleUsbTransfer: (Boolean) -> Unit,
+    onToggleDateTime: (Boolean) -> Unit,
+    onToggleLiveLocation: (Boolean) -> Unit,
+    onRefreshLocation: () -> Unit,
+    onOpenInstalledApps: () -> Unit,
     onApplyNow: () -> Unit,
     onLockScreen: () -> Unit,
+    onRequestReboot: () -> Unit,
     onRequestRelease: () -> Unit,
     onRequestRename: () -> Unit,
     onRequestDelete: () -> Unit,
@@ -363,8 +518,18 @@ private fun ManagedDeviceCard(
     val cs = MaterialTheme.colorScheme
     val pending = device.parsedCommand != RemoteCommand.NONE
     val lastSeenMs = device.lastSeenAt?.toDate()?.time
-    val catalogOptions = remember {
-        WorkGuardDatabase.DEFAULT_APP_CATALOG.filter { !it.isWorkApp }
+    val catalogLabels = remember {
+        WorkGuardDatabase.DEFAULT_APP_CATALOG.associate { it.packageName to it.appName }
+    }
+    val lockedPreview = remember(device.lockedPackages) {
+        if (device.lockedPackages.isEmpty()) {
+            "No apps locked"
+        } else {
+            val names = device.lockedPackages.take(3).map { catalogLabels[it] ?: it.substringAfterLast('.') }
+            val extra = (device.lockedPackages.size - 3).coerceAtLeast(0)
+            if (extra > 0) "${names.joinToString(", ")} + $extra more"
+            else names.joinToString(", ")
+        }
     }
 
     Surface(
@@ -407,6 +572,9 @@ private fun ManagedDeviceCard(
                     Text(
                         text = buildString {
                             append(device.androidVersion.ifBlank { "Android" })
+                            if (device.batteryPercent in 0..100) {
+                                append(" • ${device.batteryPercent}%")
+                            }
                             if (lastSeenMs != null) {
                                 append(" • ")
                                 append(formatRelativeTime(lastSeenMs))
@@ -452,33 +620,65 @@ private fun ManagedDeviceCard(
                 )
             }
 
+            LiveLocationBox(
+                device = device,
+                isBusy = isBusy,
+                onToggleSharing = onToggleLiveLocation,
+                onRefreshLocation = onRefreshLocation,
+            )
+
             HorizontalDivider(color = cs.outlineVariant)
 
             PolicyToggleRow("Block Factory Reset", "Disable Erase all data in Settings", device.blockFactoryReset, !isBusy, onToggleFactoryReset)
             PolicyToggleRow("Lock Wi-Fi", "Lock ON/OFF toggle (Android 13+) & edits", device.lockWifi, !isBusy, onToggleWifiLock)
+            PolicyToggleRow("Lock Airplane Mode", "Prevent turning Airplane Mode ON", device.blockAirplaneMode, !isBusy, onToggleAirplaneMode)
+            PolicyToggleRow("Lock Location", "Prevent changing GPS / Location toggle", device.lockLocation, !isBusy, onToggleLocation)
+            PolicyToggleRow("Block Chrome / APK Installs", "Block unknown sources (Play Store stays allowed)", device.blockUnknownInstalls, !isBusy, onToggleUnknownInstalls)
             PolicyToggleRow("Chrome Incognito Lock", "Disable Incognito & enforce SafeSearch", device.blockChromeIncognito, !isBusy, onToggleChrome)
             PolicyToggleRow("Uninstall Protection", "Prevent removing WorkGuard", device.blockUninstall, !isBusy, onToggleUninstall)
+            PolicyToggleRow("Lock USB Debugging", "Default OFF • Disable ADB & Developer debugging", device.lockUsbDebugging, !isBusy, onToggleUsbDebugging)
+            PolicyToggleRow("Block Force Stop & Clear Data", "Stop users from killing WorkGuard in Settings", device.lockAppControls, !isBusy, onToggleAppControls)
+            PolicyToggleRow("Block Safe Boot", "Prevent Safe Mode bypass on restart", device.blockSafeBoot, !isBusy, onToggleSafeBoot)
+            PolicyToggleRow("Block Add Account / Guest", "Prevent adding new Gmail or guest user", device.blockAddAccounts, !isBusy, onToggleAddAccounts)
+            PolicyToggleRow("Block Hotspot / Tethering", "Prevent sharing mobile internet", device.blockHotspot, !isBusy, onToggleHotspot)
+            PolicyToggleRow("Block USB File Transfer", "Charging stays ON; blocks PC data copy", device.blockUsbTransfer, !isBusy, onToggleUsbTransfer)
+            PolicyToggleRow("Lock Date & Time", "Prevent changing system clock", device.blockDateTimeChange, !isBusy, onToggleDateTime)
 
             HorizontalDivider(color = cs.outlineVariant)
 
-            Text(
-                text = "Blocked Apps (tap to toggle)",
-                style = MaterialTheme.typography.labelLarge,
-                color = cs.onSurface,
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+            // Separate Installed Apps Menu trigger (keeps main Owner Console short and clean)
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.medium,
+                color = cs.surfaceVariant.copy(alpha = 0.45f),
             ) {
-                catalogOptions.forEach { app ->
-                    val isLocked = app.packageName in device.lockedPackages
-                    FilterChip(
-                        selected = isLocked,
-                        onClick = { onTogglePackage(app.packageName) },
-                        enabled = !isBusy,
-                        label = { Text(app.appName) },
-                        modifier = Modifier.height(48.dp),
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "App Locks • ${device.lockedPackages.size} locked • ${device.installedApps.size} installed",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = cs.onSurface,
                     )
+                    Text(
+                        text = lockedPreview,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                    OutlinedButton(
+                        onClick = onOpenInstalledApps,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("open_installed_apps_button"),
+                    ) {
+                        Icon(Icons.Outlined.Apps, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Installed Apps & Categories")
+                    }
                 }
             }
 
@@ -508,6 +708,15 @@ private fun ManagedDeviceCard(
                 }
             }
             OutlinedButton(
+                onClick = onRequestReboot,
+                enabled = !isBusy,
+                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("remote_reboot_button"),
+            ) {
+                Icon(Icons.Outlined.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Reboot Phone")
+            }
+            OutlinedButton(
                 onClick = onRequestRelease,
                 enabled = !isBusy,
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = cs.error),
@@ -517,6 +726,171 @@ private fun ManagedDeviceCard(
                 Icon(Icons.Outlined.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Remote Release Device Owner & Unlock All")
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveLocationBox(
+    device: ManagedDeviceDoc,
+    isBusy: Boolean,
+    onToggleSharing: (Boolean) -> Unit,
+    onRefreshLocation: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    val lat = device.locationLat
+    val lng = device.locationLng
+    val updatedMs = device.locationUpdatedAt?.toDate()?.time
+    val hasFix = lat != null && lng != null
+
+    val badgeText = when {
+        !device.shareLiveLocation -> "Paused"
+        device.locationSharingActive && hasFix -> "LIVE"
+        device.locationSharingActive -> "Waiting GPS"
+        else -> "Permission Needed"
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("live_location_box"),
+        shape = MaterialTheme.shapes.medium,
+        color = cs.primaryContainer.copy(alpha = 0.35f),
+        border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.28f)),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.LocationOn,
+                    contentDescription = "Live location",
+                    tint = if (device.shareLiveLocation && device.locationSharingActive) cs.primary else cs.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Live Location • $badgeText",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = cs.onSurface,
+                    )
+                    if (updatedMs != null) {
+                        Text(
+                            text = "Updated ${formatRelativeTime(updatedMs)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onRefreshLocation,
+                    enabled = !isBusy && device.shareLiveLocation,
+                    modifier = Modifier.testTag("refresh_location_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Refresh,
+                        contentDescription = "Refresh live location",
+                        tint = cs.primary,
+                    )
+                }
+                Switch(
+                    checked = device.shareLiveLocation,
+                    enabled = !isBusy,
+                    onCheckedChange = onToggleSharing,
+                )
+            }
+
+            if (hasFix) {
+                val coordsText = String.format(java.util.Locale.US, "%.6f, %.6f", lat, lng)
+                if (device.locationAddress.isNotBlank()) {
+                    Text(
+                        text = device.locationAddress,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cs.onSurface,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = buildString {
+                            append(coordsText)
+                            val acc = device.locationAccuracyM
+                            if (acc != null && acc > 0.0) {
+                                append(" (±${acc.toInt()}m)")
+                            }
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(
+                        onClick = { clipboard.setText(AnnotatedString(coordsText)) },
+                        modifier = Modifier.testTag("copy_location_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ContentCopy,
+                            contentDescription = "Copy coordinates",
+                            modifier = Modifier.size(18.dp),
+                            tint = cs.onSurfaceVariant,
+                        )
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        val label = Uri.encode(device.deviceLabel.ifBlank { "Work Phone" })
+                        val geoUri = Uri.parse("geo:$lat,$lng?q=$lat,$lng($label)")
+                        val mapsIntent = Intent(Intent.ACTION_VIEW, geoUri)
+                        val webFallback = Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse("https://maps.google.com/?q=$lat,$lng"),
+                        )
+                        try {
+                            context.startActivity(mapsIntent)
+                        } catch (_: Exception) {
+                            try {
+                                context.startActivity(webFallback)
+                            } catch (_: Exception) {
+                                // No maps/browser installed
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("open_location_maps_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.OpenInNew,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Open in Google Maps")
+                }
+            } else {
+                Text(
+                    text = if (device.shareLiveLocation) {
+                        "Waiting for live GPS fix… Make sure Location & permission are ON on the work phone (visible notification stays ON)."
+                    } else {
+                        "Live location sharing is paused."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                )
             }
         }
     }

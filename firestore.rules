@@ -39,7 +39,7 @@ service cloud.firestore {
     }
 
     function isValidCommand(cmd) {
-      return cmd in ['NONE', 'APPLY', 'LOCK_SCREEN', 'RELEASE_OWNER'];
+      return cmd in ['NONE', 'APPLY', 'LOCK_SCREEN', 'RELEASE_OWNER', 'REFRESH_APPS', 'REBOOT', 'REFRESH_LOCATION'];
     }
 
     function isValidManagedDevice(data) {
@@ -54,8 +54,27 @@ service cloud.firestore {
         && data.lockWifi is bool
         && data.blockChromeIncognito is bool
         && data.blockUninstall is bool
-        && data.lockedPackages is list && data.lockedPackages.size() <= 40
+        && (!('blockAirplaneMode' in data) || data.blockAirplaneMode is bool)
+        && (!('lockLocation' in data) || data.lockLocation is bool)
+        && (!('blockUnknownInstalls' in data) || data.blockUnknownInstalls is bool)
+        && (!('lockUsbDebugging' in data) || data.lockUsbDebugging is bool)
+        && (!('lockAppControls' in data) || data.lockAppControls is bool)
+        && (!('blockSafeBoot' in data) || data.blockSafeBoot is bool)
+        && (!('blockAddAccounts' in data) || data.blockAddAccounts is bool)
+        && (!('blockHotspot' in data) || data.blockHotspot is bool)
+        && (!('blockUsbTransfer' in data) || data.blockUsbTransfer is bool)
+        && (!('blockDateTimeChange' in data) || data.blockDateTimeChange is bool)
+        && (!('batteryPercent' in data) || (data.batteryPercent is int && data.batteryPercent >= -1 && data.batteryPercent <= 100))
+        && (!('shareLiveLocation' in data) || data.shareLiveLocation is bool)
+        && (!('locationSharingActive' in data) || data.locationSharingActive is bool)
+        && (!('locationLat' in data) || (data.locationLat is number && data.locationLat >= -90 && data.locationLat <= 90))
+        && (!('locationLng' in data) || (data.locationLng is number && data.locationLng >= -180 && data.locationLng <= 180))
+        && (!('locationAccuracyM' in data) || (data.locationAccuracyM is number && data.locationAccuracyM >= 0 && data.locationAccuracyM <= 50000))
+        && (!('locationAddress' in data) || (data.locationAddress is string && data.locationAddress.size() <= 200))
+        && (!('locationUpdatedAt' in data) || (data.locationUpdatedAt is timestamp && data.locationUpdatedAt <= request.time))
+        && data.lockedPackages is list && data.lockedPackages.size() <= 200
         && (data.lockedPackages.size() == 0 || data.lockedPackages[0] is string)
+        && (!('installedApps' in data) || (data.installedApps is list && data.installedApps.size() <= 200 && (data.installedApps.size() == 0 || data.installedApps[0] is string)))
         && data.remoteCommand is string && isValidCommand(data.remoteCommand)
         && data.commandNonce is int && data.commandNonce >= 0 && data.commandNonce <= 1000000000
         && data.lastSyncSummary is string && data.lastSyncSummary.size() <= 200
@@ -69,7 +88,7 @@ service cloud.firestore {
 
       allow get: if isSignedIn()
         && isValidId(deviceId)
-        && (isAdmin() || (isManagedDeviceAccount() && existing().deviceUid == request.auth.uid));
+        && (isAdmin() || (isManagedDeviceAccount() && (resource == null || existing().deviceUid == request.auth.uid)));
 
       // Query alignment: Admin queries .whereEqualTo("adminEmail", "yakubpathanf@gmail.com")
       allow list: if isAdmin() && existing().adminEmail == 'yakubpathanf@gmail.com';
@@ -90,7 +109,13 @@ service cloud.firestore {
         && incoming().keys().hasOnly([
           'deviceUid', 'deviceEmail', 'adminEmail', 'deviceLabel', 'androidVersion',
           'ownerActive', 'adminActive', 'blockFactoryReset', 'lockWifi',
-          'blockChromeIncognito', 'blockUninstall', 'lockedPackages',
+          'blockChromeIncognito', 'blockUninstall',
+          'blockAirplaneMode', 'lockLocation', 'blockUnknownInstalls', 'lockUsbDebugging',
+          'lockAppControls', 'blockSafeBoot', 'blockAddAccounts', 'blockHotspot',
+          'blockUsbTransfer', 'blockDateTimeChange', 'batteryPercent',
+          'shareLiveLocation', 'locationSharingActive', 'locationLat', 'locationLng',
+          'locationAccuracyM', 'locationAddress', 'locationUpdatedAt',
+          'lockedPackages', 'installedApps',
           'remoteCommand', 'commandNonce', 'lastSyncSummary',
           'createdAt', 'updatedAt', 'lastSeenAt'
         ]);
@@ -112,6 +137,17 @@ service cloud.firestore {
               'lockWifi',
               'blockChromeIncognito',
               'blockUninstall',
+              'blockAirplaneMode',
+              'lockLocation',
+              'blockUnknownInstalls',
+              'lockUsbDebugging',
+              'lockAppControls',
+              'blockSafeBoot',
+              'blockAddAccounts',
+              'blockHotspot',
+              'blockUsbTransfer',
+              'blockDateTimeChange',
+              'shareLiveLocation',
               'lockedPackages',
               'remoteCommand',
               'commandNonce',
@@ -119,7 +155,7 @@ service cloud.firestore {
             ])
           )
           ||
-          // Tier 2: Enrolled Managed Device can only report status & acknowledge command back to NONE
+          // Tier 2: Enrolled Managed Device can only report status, battery, live location, installed app list & acknowledge command back to NONE
           (
             isManagedDeviceAccount()
             && existing().deviceUid == request.auth.uid
@@ -129,6 +165,14 @@ service cloud.firestore {
               'androidVersion',
               'ownerActive',
               'adminActive',
+              'batteryPercent',
+              'locationSharingActive',
+              'locationLat',
+              'locationLng',
+              'locationAccuracyM',
+              'locationAddress',
+              'locationUpdatedAt',
+              'installedApps',
               'remoteCommand',
               'lastSyncSummary',
               'lastSeenAt',

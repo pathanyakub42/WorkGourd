@@ -51,13 +51,90 @@
           "type": "boolean",
           "description": "Prevents uninstalling WorkGuard until Admin release."
         },
+        "blockAirplaneMode": {
+          "type": "boolean",
+          "description": "Blocks Airplane Mode toggle via DISALLOW_AIRPLANE_MODE."
+        },
+        "lockLocation": {
+          "type": "boolean",
+          "description": "Locks Location settings via DISALLOW_CONFIG_LOCATION."
+        },
+        "blockUnknownInstalls": {
+          "type": "boolean",
+          "description": "Blocks APK installs from Chrome/Files/unknown sources while keeping Play Store allowed."
+        },
+        "lockUsbDebugging": {
+          "type": "boolean",
+          "description": "Optional toggle to lock USB Debugging / Developer Options via DISALLOW_DEBUGGING_FEATURES (defaults to false)."
+        },
+        "lockAppControls": {
+          "type": "boolean",
+          "description": "Prevents Force Stop and Clear Data in Settings via DISALLOW_APPS_CONTROL."
+        },
+        "blockSafeBoot": {
+          "type": "boolean",
+          "description": "Blocks Safe Mode reboot bypass via DISALLOW_SAFE_BOOT."
+        },
+        "blockAddAccounts": {
+          "type": "boolean",
+          "description": "Blocks adding/modifying accounts or creating guest/secondary users."
+        },
+        "blockHotspot": {
+          "type": "boolean",
+          "description": "Blocks Wi-Fi hotspot and tethering via DISALLOW_CONFIG_TETHERING."
+        },
+        "blockUsbTransfer": {
+          "type": "boolean",
+          "description": "Blocks USB file transfer (charging stays enabled)."
+        },
+        "blockDateTimeChange": {
+          "type": "boolean",
+          "description": "Locks Date & Time settings via DISALLOW_CONFIG_DATE_TIME."
+        },
+        "batteryPercent": {
+          "type": "integer",
+          "description": "Latest device battery percentage (0-100, or -1 if unavailable)."
+        },
+        "shareLiveLocation": {
+          "type": "boolean",
+          "description": "Admin toggle controlling whether visible live location sharing is enabled on the work phone."
+        },
+        "locationSharingActive": {
+          "type": "boolean",
+          "description": "True when the work phone is actively sharing live location with a visible ongoing notification."
+        },
+        "locationLat": {
+          "type": "number",
+          "description": "Latest GPS/network latitude reported by the work phone."
+        },
+        "locationLng": {
+          "type": "number",
+          "description": "Latest GPS/network longitude reported by the work phone."
+        },
+        "locationAccuracyM": {
+          "type": "number",
+          "description": "Horizontal accuracy radius in meters."
+        },
+        "locationAddress": {
+          "type": "string",
+          "description": "Human-readable geocoded address for the latest location fix."
+        },
+        "locationUpdatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the latest location fix was uploaded."
+        },
         "lockedPackages": {
           "type": "array",
-          "description": "Bounded list of Android package names to suspend on the device."
+          "description": "Bounded list of Android package names to suspend on the device (max 200; Play Store excluded)."
+        },
+        "installedApps": {
+          "type": "array",
+          "description": "Bounded list of 'packageName|App Label' entries reported by the device for the Owner Console Installed Apps menu (max 200)."
         },
         "remoteCommand": {
           "type": "string",
-          "enum": ["NONE", "APPLY", "LOCK_SCREEN", "RELEASE_OWNER"],
+          "enum": ["NONE", "APPLY", "LOCK_SCREEN", "RELEASE_OWNER", "REFRESH_APPS", "REBOOT", "REFRESH_LOCATION"],
           "description": "Pending one-shot command dispatched by the admin and cleared to NONE by the device after execution."
         },
         "commandNonce": {

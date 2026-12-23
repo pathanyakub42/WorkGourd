@@ -33,7 +33,26 @@ function validDevicePayload(ts) {
     lockWifi: true,
     blockChromeIncognito: true,
     blockUninstall: true,
+    blockAirplaneMode: true,
+    lockLocation: true,
+    blockUnknownInstalls: true,
+    lockUsbDebugging: false,
+    lockAppControls: false,
+    blockSafeBoot: true,
+    blockAddAccounts: false,
+    blockHotspot: false,
+    blockUsbTransfer: false,
+    blockDateTimeChange: true,
+    batteryPercent: 85,
+    shareLiveLocation: true,
+    locationSharingActive: true,
+    locationLat: 23.022505,
+    locationLng: 72.571362,
+    locationAccuracyM: 12.5,
+    locationAddress: "Ahmedabad, Gujarat",
+    locationUpdatedAt: ts,
     lockedPackages: ["com.google.android.youtube", "com.instagram.android"],
+    installedApps: ["com.google.android.youtube|YouTube", "com.whatsapp|WhatsApp"],
     remoteCommand: "NONE",
     commandNonce: 0,
     lastSyncSummary: "Policy active",
@@ -41,6 +60,30 @@ function validDevicePayload(ts) {
     updatedAt: ts,
     lastSeenAt: ts,
   };
+}
+
+function legacyDevicePayload(ts) {
+  const full = validDevicePayload(ts);
+  delete full.blockAirplaneMode;
+  delete full.lockLocation;
+  delete full.blockUnknownInstalls;
+  delete full.lockUsbDebugging;
+  delete full.lockAppControls;
+  delete full.blockSafeBoot;
+  delete full.blockAddAccounts;
+  delete full.blockHotspot;
+  delete full.blockUsbTransfer;
+  delete full.blockDateTimeChange;
+  delete full.batteryPercent;
+  delete full.shareLiveLocation;
+  delete full.locationSharingActive;
+  delete full.locationLat;
+  delete full.locationLng;
+  delete full.locationAccuracyM;
+  delete full.locationAddress;
+  delete full.locationUpdatedAt;
+  delete full.installedApps;
+  return full;
 }
 
 before(async () => {
@@ -137,6 +180,9 @@ test("Managed device can enroll itself and report status, but cannot modify poli
   const past = new Date(Date.now() - 5000);
   const dev = deviceDb();
 
+  // First-time enrollment check: reading non-existent doc succeeds (resource == null)
+  await assertSucceeds(dev.collection("managed_devices").doc(DEVICE_ID).get());
+
   // Valid enrollment (NO @DocumentId `id` field)
   await assertSucceeds(
     dev.collection("managed_devices").doc(DEVICE_ID).set(validDevicePayload(past))
@@ -158,11 +204,12 @@ test("Managed device can enroll itself and report status, but cannot modify poli
     })
   );
 
-  // Device can update its own telemetry and clear remoteCommand to NONE
+  // Device can update its own telemetry, installedApps list, and clear remoteCommand to NONE
   await assertSucceeds(
     dev.collection("managed_devices").doc(DEVICE_ID).update({
       ownerActive: true,
       adminActive: true,
+      installedApps: ["com.whatsapp|WhatsApp", "com.phonepe.app|PhonePe"],
       remoteCommand: "NONE",
       lastSyncSummary: "14 apps locked",
       lastSeenAt: new Date(Date.now() - 1000),
@@ -170,11 +217,49 @@ test("Managed device can enroll itself and report status, but cannot modify poli
     })
   );
 
-  // Device CANNOT weaken policy locks or inject commands
+  // Device CANNOT weaken policy locks, toggle USB debugging lock, or inject commands
   await assertFails(
     dev.collection("managed_devices").doc(DEVICE_ID).update({
       blockFactoryReset: false,
       updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    dev.collection("managed_devices").doc(DEVICE_ID).update({
+      lockUsbDebugging: true,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    dev.collection("managed_devices").doc(DEVICE_ID).update({
+      lockAppControls: true,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  // Device can report valid live location updates
+  await assertSucceeds(
+    dev.collection("managed_devices").doc(DEVICE_ID).update({
+      locationSharingActive: true,
+      locationLat: 23.0301,
+      locationLng: 72.5802,
+      locationAccuracyM: 9.0,
+      locationAddress: "Navrangpura, Ahmedabad",
+      locationUpdatedAt: new Date(Date.now() - 500),
+      lastSeenAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  // Device CANNOT toggle admin's shareLiveLocation or write out-of-range coordinates
+  await assertFails(
+    dev.collection("managed_devices").doc(DEVICE_ID).update({
+      shareLiveLocation: false,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(
+    dev.collection("managed_devices").doc(DEVICE_ID).update({
+      locationLat: 999,
+      updatedAt: new Date(Date.now() - 400),
     })
   );
   await assertFails(
@@ -209,15 +294,47 @@ test("Verified admin can list filtered devices, update policy, dispatch commands
   // Unfiltered list fails (rules are not filters)
   await assertFails(admin.collection("managed_devices").get());
 
-  // Admin can update policy toggles and dispatch APPLY / RELEASE_OWNER
+  // Admin can update all new system toggles including lockUsbDebugging and REFRESH_APPS
   await assertSucceeds(
     admin.collection("managed_devices").doc(DEVICE_ID).update({
       lockWifi: false,
       blockFactoryReset: true,
-      lockedPackages: ["com.google.android.youtube"],
+      blockAirplaneMode: true,
+      lockLocation: true,
+      blockUnknownInstalls: true,
+      lockUsbDebugging: true,
+      lockAppControls: true,
+      blockSafeBoot: true,
+      blockAddAccounts: true,
+      blockHotspot: true,
+      blockUsbTransfer: true,
+      blockDateTimeChange: true,
+      lockedPackages: ["com.google.android.youtube", "com.whatsapp", "com.phonepe.app"],
       remoteCommand: "APPLY",
       commandNonce: 1,
       updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(
+    admin.collection("managed_devices").doc(DEVICE_ID).update({
+      remoteCommand: "REFRESH_APPS",
+      commandNonce: 2,
+      updatedAt: new Date(Date.now() - 900),
+    })
+  );
+  await assertSucceeds(
+    admin.collection("managed_devices").doc(DEVICE_ID).update({
+      remoteCommand: "REBOOT",
+      commandNonce: 3,
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+  await assertSucceeds(
+    admin.collection("managed_devices").doc(DEVICE_ID).update({
+      shareLiveLocation: false,
+      remoteCommand: "REFRESH_LOCATION",
+      commandNonce: 4,
+      updatedAt: new Date(Date.now() - 700),
     })
   );
 
@@ -233,13 +350,42 @@ test("Verified admin can list filtered devices, update policy, dispatch commands
   await assertFails(
     admin.collection("managed_devices").doc(DEVICE_ID).update({
       remoteCommand: "LOCK_SCREEN",
-      commandNonce: 2,
+      commandNonce: 3,
       updatedAt: new Date(Date.now() + 60000),
     })
   );
 
   // Admin can delete device record
   await assertSucceeds(admin.collection("managed_devices").doc(DEVICE_ID).delete());
+});
+
+test("Backward compatibility: existing 18-field enrolled docs remain updatable by device and admin", async () => {
+  const past = new Date(Date.now() - 10000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("managed_devices").doc("dev_legacy01").set(legacyDevicePayload(past));
+  });
+
+  const dev = deviceDb();
+  const admin = adminDb();
+
+  await assertSucceeds(
+    dev.collection("managed_devices").doc("dev_legacy01").update({
+      installedApps: ["com.whatsapp|WhatsApp"],
+      lastSyncSummary: "Upgraded check-in",
+      lastSeenAt: new Date(Date.now() - 1000),
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  await assertSucceeds(
+    admin.collection("managed_devices").doc("dev_legacy01").update({
+      lockUsbDebugging: false,
+      blockAirplaneMode: true,
+      remoteCommand: "APPLY",
+      commandNonce: 1,
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
 });
 
 test("Another UID using the same managed device email cannot read or hijack enrolled device", async () => {

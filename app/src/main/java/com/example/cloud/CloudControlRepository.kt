@@ -119,6 +119,8 @@ class CloudControlRepository(
         ownerActive: Boolean,
         adminActive: Boolean,
         defaultLockedPackages: List<String>,
+        installedApps: List<String>,
+        batteryPercent: Int,
         summary: String,
     ): Result<Unit> {
         val path = "$COLLECTION_DEVICES/$deviceId"
@@ -133,6 +135,8 @@ class CloudControlRepository(
             val docRef = db.collection(COLLECTION_DEVICES).document(deviceId)
             val existing = docRef.get().await()
             val safeSummary = summary.take(200)
+            val safeInstalledApps = installedApps.distinct().take(200)
+            val safeBattery = batteryPercent.coerceIn(-1, 100)
 
             if (!existing.exists()) {
                 // Create payload omits @DocumentId `id` key and matches firestore.rules 1:1
@@ -148,7 +152,24 @@ class CloudControlRepository(
                     "lockWifi" to true,
                     "blockChromeIncognito" to true,
                     "blockUninstall" to true,
-                    "lockedPackages" to defaultLockedPackages.distinct().take(40),
+                    "blockAirplaneMode" to true,
+                    "lockLocation" to true,
+                    "blockUnknownInstalls" to true,
+                    "lockUsbDebugging" to false,
+                    "lockAppControls" to false,
+                    "blockSafeBoot" to true,
+                    "blockAddAccounts" to false,
+                    "blockHotspot" to false,
+                    "blockUsbTransfer" to false,
+                    "blockDateTimeChange" to true,
+                    "batteryPercent" to safeBattery,
+                    "shareLiveLocation" to true,
+                    "locationSharingActive" to false,
+                    "lockedPackages" to defaultLockedPackages
+                        .filter { it != "com.android.vending" }
+                        .distinct()
+                        .take(200),
+                    "installedApps" to safeInstalledApps,
                     "remoteCommand" to RemoteCommand.NONE.wireValue,
                     "commandNonce" to 0L,
                     "lastSyncSummary" to safeSummary,
@@ -167,6 +188,8 @@ class CloudControlRepository(
                             "androidVersion" to currentAndroidVersion(),
                             "ownerActive" to ownerActive,
                             "adminActive" to adminActive,
+                            "batteryPercent" to safeBattery,
+                            "installedApps" to safeInstalledApps,
                             "remoteCommand" to RemoteCommand.NONE.wireValue,
                             "lastSyncSummary" to safeSummary,
                             "lastSeenAt" to FieldValue.serverTimestamp(),
@@ -185,12 +208,14 @@ class CloudControlRepository(
     }
 
     /**
-     * Device reports updated Device Owner status and resets remoteCommand back to NONE after executing.
+     * Device reports updated Device Owner status, battery, refreshed installed apps, and resets remoteCommand back to NONE.
      */
     suspend fun acknowledgeCommand(
         deviceId: String,
         ownerActive: Boolean,
         adminActive: Boolean,
+        installedApps: List<String>,
+        batteryPercent: Int,
         summary: String,
     ): Result<Unit> {
         val path = "$COLLECTION_DEVICES/$deviceId"
@@ -203,6 +228,8 @@ class CloudControlRepository(
                     "androidVersion" to currentAndroidVersion(),
                     "ownerActive" to ownerActive,
                     "adminActive" to adminActive,
+                    "batteryPercent" to batteryPercent.coerceIn(-1, 100),
+                    "installedApps" to installedApps.distinct().take(200),
                     "remoteCommand" to RemoteCommand.NONE.wireValue,
                     "lastSyncSummary" to summary.take(200),
                     "lastSeenAt" to FieldValue.serverTimestamp(),
@@ -227,6 +254,17 @@ class CloudControlRepository(
         lockWifi: Boolean = device.lockWifi,
         blockChromeIncognito: Boolean = device.blockChromeIncognito,
         blockUninstall: Boolean = device.blockUninstall,
+        blockAirplaneMode: Boolean = device.blockAirplaneMode,
+        lockLocation: Boolean = device.lockLocation,
+        blockUnknownInstalls: Boolean = device.blockUnknownInstalls,
+        lockUsbDebugging: Boolean = device.lockUsbDebugging,
+        lockAppControls: Boolean = device.lockAppControls,
+        blockSafeBoot: Boolean = device.blockSafeBoot,
+        blockAddAccounts: Boolean = device.blockAddAccounts,
+        blockHotspot: Boolean = device.blockHotspot,
+        blockUsbTransfer: Boolean = device.blockUsbTransfer,
+        blockDateTimeChange: Boolean = device.blockDateTimeChange,
+        shareLiveLocation: Boolean = device.shareLiveLocation,
         lockedPackages: List<String> = device.lockedPackages,
         deviceLabel: String = device.deviceLabel,
         command: RemoteCommand = RemoteCommand.APPLY,
@@ -236,7 +274,10 @@ class CloudControlRepository(
             requireSignedInUid()
             require(device.id.isNotBlank()) { "Device ID is required." }
             val safeLabel = deviceLabel.trim().ifBlank { "Work Phone" }.take(60)
-            val safePkgs = lockedPackages.distinct().take(40)
+            val safePkgs = lockedPackages
+                .filter { it != "com.android.vending" }
+                .distinct()
+                .take(200)
             val nextNonce = (device.commandNonce + 1L).coerceAtMost(999_999_999L)
             db.collection(COLLECTION_DEVICES).document(device.id)
                 .update(
@@ -246,12 +287,69 @@ class CloudControlRepository(
                         "lockWifi" to lockWifi,
                         "blockChromeIncognito" to blockChromeIncognito,
                         "blockUninstall" to blockUninstall,
+                        "blockAirplaneMode" to blockAirplaneMode,
+                        "lockLocation" to lockLocation,
+                        "blockUnknownInstalls" to blockUnknownInstalls,
+                        "lockUsbDebugging" to lockUsbDebugging,
+                        "lockAppControls" to lockAppControls,
+                        "blockSafeBoot" to blockSafeBoot,
+                        "blockAddAccounts" to blockAddAccounts,
+                        "blockHotspot" to blockHotspot,
+                        "blockUsbTransfer" to blockUsbTransfer,
+                        "blockDateTimeChange" to blockDateTimeChange,
+                        "shareLiveLocation" to shareLiveLocation,
                         "lockedPackages" to safePkgs,
                         "remoteCommand" to command.wireValue,
                         "commandNonce" to nextNonce,
                         "updatedAt" to FieldValue.serverTimestamp(),
                     ),
                 ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Device action: uploads latest transparent live location fix (with visible notification active).
+     */
+    suspend fun updateLiveLocation(
+        deviceId: String,
+        sharingActive: Boolean,
+        latitude: Double? = null,
+        longitude: Double? = null,
+        accuracyM: Double? = null,
+        address: String? = null,
+        batteryPercent: Int? = null,
+    ): Result<Unit> {
+        val path = "$COLLECTION_DEVICES/$deviceId"
+        return try {
+            requireSignedInUid()
+            val updates = mutableMapOf<String, Any>(
+                "locationSharingActive" to sharingActive,
+                "lastSeenAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            if (latitude != null && longitude != null &&
+                latitude in -90.0..90.0 && longitude in -180.0..180.0
+            ) {
+                updates["locationLat"] = latitude
+                updates["locationLng"] = longitude
+                updates["locationUpdatedAt"] = FieldValue.serverTimestamp()
+            }
+            if (accuracyM != null && accuracyM >= 0.0) {
+                updates["locationAccuracyM"] = accuracyM.coerceAtMost(50_000.0)
+            }
+            if (!address.isNullOrBlank()) {
+                updates["locationAddress"] = address.trim().take(200)
+            }
+            if (batteryPercent != null && batteryPercent in -1..100) {
+                updates["batteryPercent"] = batteryPercent
+            }
+            db.collection(COLLECTION_DEVICES).document(deviceId).update(updates).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

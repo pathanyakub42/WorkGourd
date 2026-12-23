@@ -6,6 +6,10 @@ import androidx.room.PrimaryKey
 object AppCategory {
     const val VIDEO = "Video"
     const val SOCIAL = "Social"
+    const val MUSIC = "Music"
+    const val TV = "TV"
+    const val PAYMENT = "Payment"
+    const val STORE = "Store"
     const val FILES = "Files"
     const val BROWSER = "Browser"
     const val GAMES = "Games"

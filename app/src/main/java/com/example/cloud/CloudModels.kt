@@ -30,7 +30,10 @@ enum class RemoteCommand(val wireValue: String) {
     NONE("NONE"),
     APPLY("APPLY"),
     LOCK_SCREEN("LOCK_SCREEN"),
-    RELEASE_OWNER("RELEASE_OWNER");
+    RELEASE_OWNER("RELEASE_OWNER"),
+    REFRESH_APPS("REFRESH_APPS"),
+    REBOOT("REBOOT"),
+    REFRESH_LOCATION("REFRESH_LOCATION");
 
     companion object {
         fun fromRaw(raw: String?): RemoteCommand =
@@ -58,7 +61,26 @@ data class ManagedDeviceDoc(
     val lockWifi: Boolean = true,
     val blockChromeIncognito: Boolean = true,
     val blockUninstall: Boolean = true,
+    val blockAirplaneMode: Boolean = true,
+    val lockLocation: Boolean = true,
+    val blockUnknownInstalls: Boolean = true,
+    val lockUsbDebugging: Boolean = false,
+    val lockAppControls: Boolean = false,
+    val blockSafeBoot: Boolean = true,
+    val blockAddAccounts: Boolean = false,
+    val blockHotspot: Boolean = false,
+    val blockUsbTransfer: Boolean = false,
+    val blockDateTimeChange: Boolean = true,
+    val batteryPercent: Int = -1,
+    val shareLiveLocation: Boolean = true,
+    val locationSharingActive: Boolean = false,
+    val locationLat: Double? = null,
+    val locationLng: Double? = null,
+    val locationAccuracyM: Double? = null,
+    val locationAddress: String = "",
+    @ServerTimestamp val locationUpdatedAt: Timestamp? = null,
     val lockedPackages: List<String> = emptyList(),
+    val installedApps: List<String> = emptyList(),
     val remoteCommand: String = RemoteCommand.NONE.wireValue,
     val commandNonce: Long = 0L,
     val lastSyncSummary: String = "",

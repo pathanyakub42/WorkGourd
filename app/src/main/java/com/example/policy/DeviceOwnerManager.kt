@@ -1,5 +1,6 @@
 package com.example.policy
 
+import android.Manifest
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
@@ -32,13 +33,24 @@ data class PolicyConfig(
     val lockWifi: Boolean = true,
     val blockChromeIncognito: Boolean = true,
     val blockUninstall: Boolean = true,
+    val blockAirplaneMode: Boolean = true,
+    val lockLocation: Boolean = true,
+    val blockUnknownInstalls: Boolean = true,
+    val lockUsbDebugging: Boolean = false,
+    val lockAppControls: Boolean = false,
+    val blockSafeBoot: Boolean = true,
+    val blockAddAccounts: Boolean = false,
+    val blockHotspot: Boolean = false,
+    val blockUsbTransfer: Boolean = false,
+    val blockDateTimeChange: Boolean = true,
+    val lockLocationPermission: Boolean = true,
 )
 
 /**
  * Wraps official Android Enterprise DevicePolicyManager APIs.
  * All built-in company policies are applied together when provisioned as Device Owner,
  * and every single restriction is cleanly reversed when the admin releases Device Owner mode.
- * NOTE: USB Debugging (DISALLOW_DEBUGGING_FEATURES) is intentionally NOT locked per user request.
+ * NOTE: USB Debugging (DISALLOW_DEBUGGING_FEATURES) defaults to OFF and is controlled via Owner Console toggle.
  */
 class DeviceOwnerManager(private val context: Context) {
 
@@ -84,6 +96,18 @@ class DeviceOwnerManager(private val context: Context) {
         }
     }
 
+    fun rebootDevice(): Result<Unit> {
+        return try {
+            if (!dpm.isDeviceOwnerApp(context.packageName)) {
+                return Result.failure(IllegalStateException("Device Owner is not active."))
+            }
+            dpm.reboot(adminComponent)
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     fun applyBuiltInPolicy(
         lockedPackages: List<String>,
         allowedPackages: List<String>,
@@ -94,8 +118,12 @@ class DeviceOwnerManager(private val context: Context) {
         }
         return try {
             val failed = mutableListOf<String>()
-            val safeLocked = lockedPackages.filter { it != context.packageName }.distinct().toTypedArray()
-            val safeAllowed = allowedPackages.filter { it != context.packageName && it !in safeLocked }.distinct().toTypedArray()
+            val protectedPkgs = setOf(context.packageName, InstalledAppsScanner.PLAY_STORE_PACKAGE)
+            val safeLocked = lockedPackages.filter { it !in protectedPkgs }.distinct().toTypedArray()
+            val safeAllowed = (allowedPackages + InstalledAppsScanner.PLAY_STORE_PACKAGE)
+                .filter { it != context.packageName && it !in safeLocked }
+                .distinct()
+                .toTypedArray()
 
             if (safeLocked.isNotEmpty()) {
                 failed.addAll(dpm.setPackagesSuspended(adminComponent, safeLocked, true))
@@ -139,21 +167,99 @@ class DeviceOwnerManager(private val context: Context) {
                 dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_FACTORY_RESET)
             }
 
-            // Block installing APKs from Chrome / Files / unknown sources
-            dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
-            enabled++
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY)
+            // Block or allow installing APKs from Chrome / Files / unknown sources (Play Store always works)
+            if (config.blockUnknownInstalls) {
+                dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
                 enabled++
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY)
+                    enabled++
+                }
+            } else {
+                dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY)
+                }
             }
 
-            // Block Airplane Mode & Location changes (API 28+)
+            // Block or allow Airplane Mode & Location changes (API 28+)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_AIRPLANE_MODE)
-                dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_LOCATION)
-                enabled += 2
+                if (config.blockAirplaneMode) {
+                    dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_AIRPLANE_MODE)
+                    enabled++
+                } else {
+                    dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_AIRPLANE_MODE)
+                }
+                if (config.lockLocation) {
+                    dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_LOCATION)
+                    enabled++
+                } else {
+                    dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_LOCATION)
+                }
             } else {
                 skipped += 2
+            }
+
+            // Optional USB Debugging / Developer Options lock (default OFF)
+            if (config.lockUsbDebugging) {
+                dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_DEBUGGING_FEATURES)
+                enabled++
+            } else {
+                dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_DEBUGGING_FEATURES)
+            }
+
+            // Prevent Force Stop / Clear Data / App Control tampering in Settings (default OFF)
+            if (config.lockAppControls) {
+                dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_APPS_CONTROL)
+                enabled++
+            } else {
+                dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_APPS_CONTROL)
+            }
+
+            // Block Safe Boot bypass
+            if (config.blockSafeBoot) {
+                dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_SAFE_BOOT)
+                enabled++
+            } else {
+                dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_SAFE_BOOT)
+            }
+
+            // Block adding/removing accounts or creating guest/secondary users (default OFF)
+            if (config.blockAddAccounts) {
+                dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_MODIFY_ACCOUNTS)
+                dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_ADD_USER)
+                enabled += 2
+            } else {
+                dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_MODIFY_ACCOUNTS)
+                dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_ADD_USER)
+            }
+
+            // Block Wi-Fi Hotspot / Tethering (default OFF)
+            if (config.blockHotspot) {
+                dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_TETHERING)
+                enabled++
+            } else {
+                dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_TETHERING)
+            }
+
+            // Block USB file transfer (charging still works, default OFF)
+            if (config.blockUsbTransfer) {
+                dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_USB_FILE_TRANSFER)
+                enabled++
+            } else {
+                dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_USB_FILE_TRANSFER)
+            }
+
+            // Lock Date & Time settings (API 28+)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                if (config.blockDateTimeChange) {
+                    dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_DATE_TIME)
+                    enabled++
+                } else {
+                    dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_DATE_TIME)
+                }
+            } else {
+                skipped++
             }
 
             // Chrome Incognito + SafeSearch + adult site filter
@@ -171,6 +277,9 @@ class DeviceOwnerManager(private val context: Context) {
 
             // Prevent or allow uninstalling WorkGuard
             dpm.setUninstallBlocked(adminComponent, context.packageName, config.blockUninstall)
+
+            // Lock WorkGuard Location & Notification permissions ON so users cannot revoke them in Settings
+            enabled += setManagedRuntimePermissionsLocked(config.lockLocationPermission)
 
             // Trilingual IT admin message for restricted settings/options
             dpm.setShortSupportMessage(adminComponent, FOCUS_MESSAGE_SHORT)
@@ -213,8 +322,19 @@ class DeviceOwnerManager(private val context: Context) {
                 dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_AIRPLANE_MODE)
                 dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_LOCATION)
             }
+            dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_DEBUGGING_FEATURES)
+            dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_APPS_CONTROL)
+            dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_SAFE_BOOT)
+            dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_MODIFY_ACCOUNTS)
+            dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_ADD_USER)
+            dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_TETHERING)
+            dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_USB_FILE_TRANSFER)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_DATE_TIME)
+            }
             dpm.setApplicationRestrictions(adminComponent, CHROME_PACKAGE, Bundle())
             dpm.setUninstallBlocked(adminComponent, context.packageName, false)
+            setManagedRuntimePermissionsLocked(lockGranted = false)
             dpm.setLockTaskPackages(adminComponent, emptyArray())
             dpm.setShortSupportMessage(adminComponent, null)
             dpm.setLongSupportMessage(adminComponent, null)
@@ -224,6 +344,41 @@ class DeviceOwnerManager(private val context: Context) {
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    /**
+     * Locks WorkGuard's own location & notification permissions to GRANTED (uneditable by user in Settings)
+     * when Device Owner is active, or resets them to DEFAULT when releasing control.
+     */
+    fun setManagedRuntimePermissionsLocked(lockGranted: Boolean): Int {
+        if (!dpm.isDeviceOwnerApp(context.packageName)) return 0
+        val grantState = if (lockGranted) {
+            DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED
+        } else {
+            DevicePolicyManager.PERMISSION_GRANT_STATE_DEFAULT
+        }
+        val perms = buildList {
+            add(Manifest.permission.ACCESS_FINE_LOCATION)
+            add(Manifest.permission.ACCESS_COARSE_LOCATION)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        var applied = 0
+        for (perm in perms) {
+            try {
+                val ok = dpm.setPermissionGrantState(
+                    adminComponent,
+                    context.packageName,
+                    perm,
+                    grantState,
+                )
+                if (ok && lockGranted) applied++
+            } catch (_: Exception) {
+                // Skip safely if an OEM/API version disallows locking this specific permission
+            }
+        }
+        return applied
     }
 
     fun removeActiveAdmin(): Result<Unit> {
