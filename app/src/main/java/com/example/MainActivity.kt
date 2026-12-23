@@ -23,6 +23,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.HorizontalDivider
@@ -35,25 +37,50 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.cloud.AccountRole
+import com.example.cloud.CloudControlRepository
+import com.example.cloud.CloudRoles
+import com.example.cloud.DeviceIdentityStore
+import com.example.cloud.attemptAutoSignIn
+import com.example.cloud.onGoogleSignInClicked
+import com.example.cloud.signOutFromCloud
+import com.example.policy.DeviceOwnerManager
+import com.example.ui.CloudControlViewModel
+import com.example.ui.CloudSyncStatus
 import com.example.ui.PinModalMode
+import com.example.ui.WorkGuardUiState
 import com.example.ui.WorkGuardViewModel
+import com.example.ui.components.OwnerConsoleScreen
 import com.example.ui.components.PinDialog
 import com.example.ui.components.SetupBottomSheet
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.WorkGuardTheme
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -62,27 +89,192 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             WorkGuardTheme {
-                WorkGuardMinimalApp()
+                WorkGuardAppRoot()
             }
         }
     }
 }
 
 @Composable
-fun WorkGuardMinimalApp(
-    viewModel: WorkGuardViewModel = viewModel(),
+fun WorkGuardAppRoot(
+    localViewModel: WorkGuardViewModel = viewModel(),
 ) {
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val cs = MaterialTheme.colorScheme
-    val isOwner = state.deviceOwnerStatus.isDeviceOwner
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val state by localViewModel.uiState.collectAsStateWithLifecycle()
+
+    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var isAuthLoading by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            currentUser = auth.currentUser
+        }
+        Firebase.auth.addAuthStateListener(listener)
+        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+    }
 
     LaunchedEffect(Unit) {
-        viewModel.messages.collect { msg ->
+        attemptAutoSignIn(
+            context = context,
+            credentialManager = credentialManager,
+            scope = scope,
+            onAuthSuccess = { currentUser = Firebase.auth.currentUser },
+            onUnauthenticated = {},
+        )
+    }
+
+    LaunchedEffect(localViewModel) {
+        localViewModel.messages.collect { msg ->
             snackbarHostState.showSnackbar(msg)
         }
     }
+
+    val user = currentUser
+    val role = if (user != null) {
+        CloudRoles.resolveRole(user.email, user.isEmailVerified)
+    } else {
+        null
+    }
+
+    val handleSignIn: () -> Unit = {
+        isAuthLoading = true
+        onGoogleSignInClicked(
+            context = context,
+            credentialManager = credentialManager,
+            scope = scope,
+            onAuthSuccess = {
+                isAuthLoading = false
+                val signedIn = Firebase.auth.currentUser
+                currentUser = signedIn
+                if (signedIn != null) {
+                    val r = CloudRoles.resolveRole(signedIn.email, signedIn.isEmailVerified)
+                    if (r == AccountRole.UNAUTHORIZED) {
+                        scope.launch {
+                            snackbarHostState.showSnackbar("Account not authorized for WorkGuard Cloud.")
+                        }
+                    } else {
+                        localViewModel.closeSetupSheet()
+                    }
+                }
+            },
+            onAuthError = { msg ->
+                isAuthLoading = false
+                scope.launch { snackbarHostState.showSnackbar(msg) }
+            },
+            onAuthCancelled = {
+                isAuthLoading = false
+            },
+        )
+    }
+
+    val handleSignOut: () -> Unit = {
+        signOutFromCloud(credentialManager, scope) {
+            currentUser = null
+            scope.launch { snackbarHostState.showSnackbar("Signed out from Cloud") }
+        }
+    }
+
+    if (user != null && role != null && role != AccountRole.UNAUTHORIZED) {
+        key(user.uid) {
+            val cloudViewModel: CloudControlViewModel = viewModel(
+                key = user.uid,
+                factory = viewModelFactory {
+                    initializer {
+                        val app = checkNotNull(this[APPLICATION_KEY]) {
+                            "APPLICATION_KEY missing from CreationExtras"
+                        }
+                        val databaseId = app.getString(R.string.firestore_database_id)
+                        val db = FirebaseFirestore.getInstance(databaseId)
+                        CloudControlViewModel(
+                            repository = CloudControlRepository(db),
+                            deviceOwnerManager = DeviceOwnerManager(app),
+                            identityStore = DeviceIdentityStore(app),
+                            currentUserId = user.uid,
+                            currentUserEmail = user.email.orEmpty(),
+                            role = role,
+                        )
+                    }
+                },
+            )
+
+            val refreshSignal by cloudViewModel.policyRefreshSignal.collectAsStateWithLifecycle()
+            LaunchedEffect(refreshSignal) {
+                if (refreshSignal > 0L) {
+                    localViewModel.refreshStatusOnly()
+                }
+            }
+
+            if (role == AccountRole.ADMIN) {
+                OwnerConsoleScreen(
+                    cloudViewModel = cloudViewModel,
+                    onSignOut = handleSignOut,
+                    onOpenLocalAdminSheet = localViewModel::requestAdminAccess,
+                )
+            } else {
+                val syncStatus by cloudViewModel.localDeviceStatus.collectAsStateWithLifecycle()
+                LaunchedEffect(cloudViewModel) {
+                    cloudViewModel.events.collect { msg ->
+                        snackbarHostState.showSnackbar(msg)
+                    }
+                }
+                WorkGuardMinimalScreen(
+                    state = state,
+                    syncStatus = syncStatus,
+                    snackbarHostState = snackbarHostState,
+                    onAdminClick = localViewModel::requestAdminAccess,
+                )
+            }
+        }
+    } else {
+        WorkGuardMinimalScreen(
+            state = state,
+            syncStatus = null,
+            snackbarHostState = snackbarHostState,
+            onAdminClick = localViewModel::requestAdminAccess,
+        )
+    }
+
+    if (state.showSetupSheet) {
+        SetupBottomSheet(
+            state = state,
+            signedInEmail = user?.email,
+            accountRole = role,
+            isAuthLoading = isAuthLoading,
+            onDismiss = localViewModel::closeSetupSheet,
+            onGoogleSignIn = handleSignIn,
+            onSignOut = handleSignOut,
+            onOpenPinModal = localViewModel::openPinModal,
+            onRefreshAndApply = localViewModel::refreshAndApply,
+            onReleaseClick = localViewModel::requestReleaseOwner,
+            onCommandCopied = {
+                scope.launch { snackbarHostState.showSnackbar("Command copied") }
+            },
+        )
+    }
+
+    state.pinModalMode?.let { mode ->
+        PinDialog(
+            mode = mode,
+            errorMessage = state.pinError,
+            onDismiss = localViewModel::dismissPinModal,
+            onCreatePin = localViewModel::submitNewPin,
+            onVerifyPin = localViewModel::submitVerifyPin,
+        )
+    }
+}
+
+@Composable
+private fun WorkGuardMinimalScreen(
+    state: WorkGuardUiState,
+    syncStatus: CloudSyncStatus?,
+    snackbarHostState: SnackbarHostState,
+    onAdminClick: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val isOwner = state.deviceOwnerStatus.isDeviceOwner
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -95,22 +287,20 @@ fun WorkGuardMinimalApp(
                 .padding(innerPadding)
                 .padding(horizontal = 24.dp, vertical = 16.dp),
         ) {
-            // Single subtle PIN-protected Admin icon button (top right)
             IconButton(
-                onClick = viewModel::requestAdminAccess,
+                onClick = onAdminClick,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .testTag("admin_menu_button"),
             ) {
                 Icon(
                     imageVector = Icons.Outlined.AdminPanelSettings,
-                    contentDescription = "Admin controls",
+                    contentDescription = "Admin and cloud controls",
                     tint = cs.onSurfaceVariant,
                     modifier = Modifier.size(24.dp),
                 )
             }
 
-            // Ultra-minimal centered status card (zero switches, zero lock/unlock toggles)
             Surface(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -149,12 +339,32 @@ fun WorkGuardMinimalApp(
                         color = cs.onSurface,
                     )
 
-                    StatusPill(
-                        text = if (isOwner) "Policy Active" else "Setup Pending",
-                        containerColor = if (isOwner) cs.secondaryContainer else cs.tertiaryContainer,
-                        contentColor = if (isOwner) cs.onSecondaryContainer else cs.onTertiaryContainer,
-                        icon = if (isOwner) Icons.Outlined.CheckCircle else Icons.Outlined.Lock,
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        StatusPill(
+                            text = if (isOwner) "Policy Active" else "Setup Pending",
+                            containerColor = if (isOwner) cs.secondaryContainer else cs.tertiaryContainer,
+                            contentColor = if (isOwner) cs.onSecondaryContainer else cs.onTertiaryContainer,
+                            icon = if (isOwner) Icons.Outlined.CheckCircle else Icons.Outlined.Lock,
+                        )
+                        if (syncStatus is CloudSyncStatus.Connected) {
+                            StatusPill(
+                                text = "Cloud Active",
+                                containerColor = cs.primaryContainer,
+                                contentColor = cs.onPrimaryContainer,
+                                icon = Icons.Outlined.CloudDone,
+                            )
+                        } else if (syncStatus is CloudSyncStatus.Error) {
+                            StatusPill(
+                                text = "Cloud Error",
+                                containerColor = cs.errorContainer,
+                                contentColor = cs.onErrorContainer,
+                                icon = Icons.Outlined.CloudOff,
+                            )
+                        }
+                    }
 
                     Spacer(modifier = Modifier.height(2.dp))
 
@@ -187,7 +397,6 @@ fun WorkGuardMinimalApp(
                         color = cs.outlineVariant,
                     )
 
-                    // Transparent built-in policy notice
                     Text(
                         text = if (isOwner) {
                             state.lastSyncSummary
@@ -200,7 +409,7 @@ fun WorkGuardMinimalApp(
                         textAlign = TextAlign.Center,
                     )
                     Text(
-                        text = "Allowed: WhatsApp, Calls & Work Apps\nBlocked: YouTube, Instagram, Flipkart, Files, Incognito & APK installs",
+                        text = "Allowed: WhatsApp, Calls & Work Apps\nBlocked: YouTube, Instagram, Flipkart, Files, Incognito, APK installs & Factory Reset\nLocked ON: Wi-Fi toggle (Android 13+), Data, Location & Airplane Mode\nUSB Debugging: Unlocked",
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -208,28 +417,5 @@ fun WorkGuardMinimalApp(
                 }
             }
         }
-    }
-
-    if (state.showSetupSheet) {
-        SetupBottomSheet(
-            state = state,
-            onDismiss = viewModel::closeSetupSheet,
-            onOpenPinModal = viewModel::openPinModal,
-            onRefreshAndApply = viewModel::refreshAndApply,
-            onReleaseClick = viewModel::requestReleaseOwner,
-            onCommandCopied = {
-                scope.launch { snackbarHostState.showSnackbar("Command copied") }
-            },
-        )
-    }
-
-    state.pinModalMode?.let { mode ->
-        PinDialog(
-            mode = mode,
-            errorMessage = state.pinError,
-            onDismiss = viewModel::dismissPinModal,
-            onCreatePin = viewModel::submitNewPin,
-            onVerifyPin = viewModel::submitVerifyPin,
-        )
     }
 }

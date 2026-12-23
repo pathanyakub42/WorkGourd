@@ -1,0 +1,307 @@
+package com.example.cloud
+
+import android.content.Context
+import android.os.Build
+import com.example.R
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+
+class CloudControlRepository(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth,
+) {
+    constructor(context: Context) : this(
+        FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id),
+        ),
+    )
+
+    companion object {
+        private const val COLLECTION_DEVICES = "managed_devices"
+    }
+
+    private fun requireSignedInUid(): String =
+        auth.currentUser?.uid
+            ?: throw IllegalStateException("User must be signed in with Google first.")
+
+    private fun currentDeviceLabel(): String {
+        val raw = listOfNotNull(Build.MANUFACTURER, Build.MODEL)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString(" ")
+            .ifBlank { "Android Work Phone" }
+        return raw.take(60)
+    }
+
+    private fun currentAndroidVersion(): String =
+        "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})".take(40)
+
+    /**
+     * Admin stream: observes all managed devices assigned to yakubpathanf@gmail.com.
+     * Query filter matches `allow list: if isAdmin() && existing().adminEmail == 'yakubpathanf@gmail.com'`.
+     */
+    fun observeDevicesForAdmin(): Flow<List<ManagedDeviceDoc>> = flow {
+        val uid = requireSignedInUid()
+        val path = COLLECTION_DEVICES
+        emitAll(
+            db.collection(COLLECTION_DEVICES)
+                .whereEqualTo("adminEmail", CloudRoles.ADMIN_EMAIL)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        ManagedDeviceDoc::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                    ).sortedBy { it.deviceLabel.lowercase() }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                },
+        )
+    }
+
+    /**
+     * Managed device stream: listens strictly to its own enrolled document.
+     */
+    fun observeManagedDevice(deviceId: String): Flow<ManagedDeviceDoc?> = flow {
+        val uid = requireSignedInUid()
+        val path = "$COLLECTION_DEVICES/$deviceId"
+        emitAll(
+            db.collection(COLLECTION_DEVICES)
+                .document(deviceId)
+                .snapshots()
+                .map { snapshot ->
+                    if (!snapshot.exists()) null
+                    else snapshot.toObject(
+                        ManagedDeviceDoc::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.GET, path)
+                    }
+                    throw error
+                },
+        )
+    }
+
+    /**
+     * Creates or checks in the enrolled device document under `unknown258056@gmail.com`.
+     */
+    suspend fun enrollOrCheckInDevice(
+        deviceId: String,
+        ownerActive: Boolean,
+        adminActive: Boolean,
+        defaultLockedPackages: List<String>,
+        summary: String,
+    ): Result<Unit> {
+        val path = "$COLLECTION_DEVICES/$deviceId"
+        return try {
+            val uid = requireSignedInUid()
+            val email = auth.currentUser?.email?.trim()?.lowercase()
+            check(email == CloudRoles.MANAGED_DEVICE_EMAIL) {
+                "Only ${CloudRoles.MANAGED_DEVICE_EMAIL} can enroll as a managed device."
+            }
+            require(deviceId.matches(Regex("^[a-zA-Z0-9_\\-]{4,128}$"))) { "Invalid device ID" }
+
+            val docRef = db.collection(COLLECTION_DEVICES).document(deviceId)
+            val existing = docRef.get().await()
+            val safeSummary = summary.take(200)
+
+            if (!existing.exists()) {
+                // Create payload omits @DocumentId `id` key and matches firestore.rules 1:1
+                val payload = mapOf(
+                    "deviceUid" to uid,
+                    "deviceEmail" to CloudRoles.MANAGED_DEVICE_EMAIL,
+                    "adminEmail" to CloudRoles.ADMIN_EMAIL,
+                    "deviceLabel" to currentDeviceLabel(),
+                    "androidVersion" to currentAndroidVersion(),
+                    "ownerActive" to ownerActive,
+                    "adminActive" to adminActive,
+                    "blockFactoryReset" to true,
+                    "lockWifi" to true,
+                    "blockChromeIncognito" to true,
+                    "blockUninstall" to true,
+                    "lockedPackages" to defaultLockedPackages.distinct().take(40),
+                    "remoteCommand" to RemoteCommand.NONE.wireValue,
+                    "commandNonce" to 0L,
+                    "lastSyncSummary" to safeSummary,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                    "lastSeenAt" to FieldValue.serverTimestamp(),
+                )
+                docRef.set(payload).await()
+            } else {
+                // Only update if there is no pending command (otherwise snapshot listener executes it first)
+                val pendingCmd = existing.getString("remoteCommand") ?: RemoteCommand.NONE.wireValue
+                if (pendingCmd == RemoteCommand.NONE.wireValue) {
+                    docRef.update(
+                        mapOf(
+                            "deviceLabel" to currentDeviceLabel(),
+                            "androidVersion" to currentAndroidVersion(),
+                            "ownerActive" to ownerActive,
+                            "adminActive" to adminActive,
+                            "remoteCommand" to RemoteCommand.NONE.wireValue,
+                            "lastSyncSummary" to safeSummary,
+                            "lastSeenAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Device reports updated Device Owner status and resets remoteCommand back to NONE after executing.
+     */
+    suspend fun acknowledgeCommand(
+        deviceId: String,
+        ownerActive: Boolean,
+        adminActive: Boolean,
+        summary: String,
+    ): Result<Unit> {
+        val path = "$COLLECTION_DEVICES/$deviceId"
+        return try {
+            requireSignedInUid()
+            val docRef = db.collection(COLLECTION_DEVICES).document(deviceId)
+            docRef.update(
+                mapOf(
+                    "deviceLabel" to currentDeviceLabel(),
+                    "androidVersion" to currentAndroidVersion(),
+                    "ownerActive" to ownerActive,
+                    "adminActive" to adminActive,
+                    "remoteCommand" to RemoteCommand.NONE.wireValue,
+                    "lastSyncSummary" to summary.take(200),
+                    "lastSeenAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Admin action: updates policy toggles/label/locked apps and dispatches APPLY so the phone syncs immediately.
+     */
+    suspend fun updateDevicePolicy(
+        device: ManagedDeviceDoc,
+        blockFactoryReset: Boolean = device.blockFactoryReset,
+        lockWifi: Boolean = device.lockWifi,
+        blockChromeIncognito: Boolean = device.blockChromeIncognito,
+        blockUninstall: Boolean = device.blockUninstall,
+        lockedPackages: List<String> = device.lockedPackages,
+        deviceLabel: String = device.deviceLabel,
+        command: RemoteCommand = RemoteCommand.APPLY,
+    ): Result<Unit> {
+        val path = "$COLLECTION_DEVICES/${device.id}"
+        return try {
+            requireSignedInUid()
+            require(device.id.isNotBlank()) { "Device ID is required." }
+            val safeLabel = deviceLabel.trim().ifBlank { "Work Phone" }.take(60)
+            val safePkgs = lockedPackages.distinct().take(40)
+            val nextNonce = (device.commandNonce + 1L).coerceAtMost(999_999_999L)
+            db.collection(COLLECTION_DEVICES).document(device.id)
+                .update(
+                    mapOf(
+                        "deviceLabel" to safeLabel,
+                        "blockFactoryReset" to blockFactoryReset,
+                        "lockWifi" to lockWifi,
+                        "blockChromeIncognito" to blockChromeIncognito,
+                        "blockUninstall" to blockUninstall,
+                        "lockedPackages" to safePkgs,
+                        "remoteCommand" to command.wireValue,
+                        "commandNonce" to nextNonce,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Admin action: dispatches a one-shot command (APPLY, LOCK_SCREEN, RELEASE_OWNER).
+     */
+    suspend fun dispatchCommand(device: ManagedDeviceDoc, command: RemoteCommand): Result<Unit> {
+        val path = "$COLLECTION_DEVICES/${device.id}"
+        return try {
+            requireSignedInUid()
+            require(device.id.isNotBlank()) { "Device ID is required." }
+            val nextNonce = (device.commandNonce + 1L).coerceAtMost(999_999_999L)
+            db.collection(COLLECTION_DEVICES).document(device.id)
+                .update(
+                    mapOf(
+                        "remoteCommand" to command.wireValue,
+                        "commandNonce" to nextNonce,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Admin action: removes an old device entry from the cloud fleet list.
+     */
+    suspend fun deleteDevice(deviceId: String): Result<Unit> {
+        val path = "$COLLECTION_DEVICES/$deviceId"
+        return try {
+            requireSignedInUid()
+            require(deviceId.isNotBlank()) { "Device ID is required." }
+            db.collection(COLLECTION_DEVICES).document(deviceId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+}

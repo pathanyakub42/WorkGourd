@@ -1,0 +1,115 @@
+{
+  "entities": {
+    "ManagedDevice": {
+      "title": "ManagedDevice",
+      "description": "A company-owned Android device managed remotely by the WorkGuard owner account via official DevicePolicyManager policies.",
+      "type": "object",
+      "properties": {
+        "deviceUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the enrolled device account."
+        },
+        "deviceEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified Google account enrolled on the managed device."
+        },
+        "adminEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified owner administrator Google account authorized to control this device."
+        },
+        "deviceLabel": {
+          "type": "string",
+          "description": "Display label or hardware model name of the device."
+        },
+        "androidVersion": {
+          "type": "string",
+          "description": "Operating system release and API level string."
+        },
+        "ownerActive": {
+          "type": "boolean",
+          "description": "True when WorkGuard holds Android Enterprise Device Owner privilege."
+        },
+        "adminActive": {
+          "type": "boolean",
+          "description": "True when Device Admin receiver is active."
+        },
+        "blockFactoryReset": {
+          "type": "boolean",
+          "description": "Blocks Settings Erase all data option via DISALLOW_FACTORY_RESET."
+        },
+        "lockWifi": {
+          "type": "boolean",
+          "description": "Locks Wi-Fi config edits and ON/OFF toggle (Android 13+)."
+        },
+        "blockChromeIncognito": {
+          "type": "boolean",
+          "description": "Disables Chrome Incognito and enforces SafeSearch/SafeSites."
+        },
+        "blockUninstall": {
+          "type": "boolean",
+          "description": "Prevents uninstalling WorkGuard until Admin release."
+        },
+        "lockedPackages": {
+          "type": "array",
+          "description": "Bounded list of Android package names to suspend on the device."
+        },
+        "remoteCommand": {
+          "type": "string",
+          "enum": ["NONE", "APPLY", "LOCK_SCREEN", "RELEASE_OWNER"],
+          "description": "Pending one-shot command dispatched by the admin and cleared to NONE by the device after execution."
+        },
+        "commandNonce": {
+          "type": "integer",
+          "description": "Monotonically incremented counter whenever admin dispatches a command or policy update."
+        },
+        "lastSyncSummary": {
+          "type": "string",
+          "description": "Short human-readable status summary reported by the device after applying policy."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Enrollment timestamp. Clients must submit FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last modification timestamp. Clients must submit FieldValue.serverTimestamp()."
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last check-in timestamp reported by the device. Clients must submit FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "deviceUid",
+        "deviceEmail",
+        "adminEmail",
+        "deviceLabel",
+        "androidVersion",
+        "ownerActive",
+        "adminActive",
+        "blockFactoryReset",
+        "lockWifi",
+        "blockChromeIncognito",
+        "blockUninstall",
+        "lockedPackages",
+        "remoteCommand",
+        "commandNonce",
+        "lastSyncSummary",
+        "createdAt",
+        "updatedAt",
+        "lastSeenAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/managed_devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/ManagedDevice" },
+      "description": "Enrolled WorkGuard company devices controlled exclusively by yakubpathanf@gmail.com and reporting from unknown258056@gmail.com."
+    }
+  }
+}

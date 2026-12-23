@@ -27,10 +27,18 @@ sealed interface PolicyApplyResult {
     data class Error(val message: String) : PolicyApplyResult
 }
 
+data class PolicyConfig(
+    val blockFactoryReset: Boolean = true,
+    val lockWifi: Boolean = true,
+    val blockChromeIncognito: Boolean = true,
+    val blockUninstall: Boolean = true,
+)
+
 /**
  * Wraps official Android Enterprise DevicePolicyManager APIs.
  * All built-in company policies are applied together when provisioned as Device Owner,
  * and every single restriction is cleanly reversed when the admin releases Device Owner mode.
+ * NOTE: USB Debugging (DISALLOW_DEBUGGING_FEATURES) is intentionally NOT locked per user request.
  */
 class DeviceOwnerManager(private val context: Context) {
 
@@ -64,17 +72,30 @@ class DeviceOwnerManager(private val context: Context) {
         )
     }
 
+    fun lockScreenNow(): Result<Unit> {
+        return try {
+            if (!dpm.isAdminActive(adminComponent) && !dpm.isDeviceOwnerApp(context.packageName)) {
+                return Result.failure(IllegalStateException("Device Admin is not active."))
+            }
+            dpm.lockNow()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     fun applyBuiltInPolicy(
         lockedPackages: List<String>,
         allowedPackages: List<String>,
+        config: PolicyConfig = PolicyConfig(),
     ): PolicyApplyResult {
         if (!dpm.isDeviceOwnerApp(context.packageName)) {
             return PolicyApplyResult.NotDeviceOwner
         }
         return try {
             val failed = mutableListOf<String>()
-            val safeLocked = lockedPackages.filter { it != context.packageName }.toTypedArray()
-            val safeAllowed = allowedPackages.filter { it != context.packageName }.toTypedArray()
+            val safeLocked = lockedPackages.filter { it != context.packageName }.distinct().toTypedArray()
+            val safeAllowed = allowedPackages.filter { it != context.packageName && it !in safeLocked }.distinct().toTypedArray()
 
             if (safeLocked.isNotEmpty()) {
                 failed.addAll(dpm.setPackagesSuspended(adminComponent, safeLocked, true))
@@ -89,11 +110,34 @@ class DeviceOwnerManager(private val context: Context) {
             var enabled = 0
             var skipped = 0
 
-            // Block Wi-Fi & mobile network changes (API 21+)
-            dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_WIFI)
-            enabled++
+            // Wi-Fi config edits & ON/OFF toggle (Android 13 / API 33+)
+            if (config.lockWifi) {
+                dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_WIFI)
+                enabled++
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_CHANGE_WIFI_STATE)
+                    enabled++
+                } else {
+                    skipped++
+                }
+            } else {
+                dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_WIFI)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_CHANGE_WIFI_STATE)
+                }
+            }
+
+            // Always block mobile network changes in company policy
             dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS)
             enabled++
+
+            // Block or allow "Erase all data" (Factory Reset) in Settings
+            if (config.blockFactoryReset) {
+                dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_FACTORY_RESET)
+                enabled++
+            } else {
+                dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_FACTORY_RESET)
+            }
 
             // Block installing APKs from Chrome / Files / unknown sources
             dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
@@ -112,17 +156,21 @@ class DeviceOwnerManager(private val context: Context) {
                 skipped += 2
             }
 
-            // Block Chrome Incognito + force SafeSearch + filter adult sites
-            val chromeBundle = Bundle().apply {
-                putInt("IncognitoModeAvailability", 1)
-                putBoolean("ForceGoogleSafeSearch", true)
-                putInt("SafeSitesFilterBehavior", 1)
+            // Chrome Incognito + SafeSearch + adult site filter
+            if (config.blockChromeIncognito) {
+                val chromeBundle = Bundle().apply {
+                    putInt("IncognitoModeAvailability", 1)
+                    putBoolean("ForceGoogleSafeSearch", true)
+                    putInt("SafeSitesFilterBehavior", 1)
+                }
+                dpm.setApplicationRestrictions(adminComponent, CHROME_PACKAGE, chromeBundle)
+                enabled++
+            } else {
+                dpm.setApplicationRestrictions(adminComponent, CHROME_PACKAGE, Bundle())
             }
-            dpm.setApplicationRestrictions(adminComponent, CHROME_PACKAGE, chromeBundle)
-            enabled++
 
-            // Prevent uninstalling WorkGuard until Admin Release
-            dpm.setUninstallBlocked(adminComponent, context.packageName, true)
+            // Prevent or allow uninstalling WorkGuard
+            dpm.setUninstallBlocked(adminComponent, context.packageName, config.blockUninstall)
 
             // Trilingual IT admin message for restricted settings/options
             dpm.setShortSupportMessage(adminComponent, FOCUS_MESSAGE_SHORT)
@@ -152,7 +200,11 @@ class DeviceOwnerManager(private val context: Context) {
                 dpm.setPackagesSuspended(adminComponent, allPkgs, false)
             }
             dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_WIFI)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_CHANGE_WIFI_STATE)
+            }
             dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS)
+            dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_FACTORY_RESET)
             dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY)

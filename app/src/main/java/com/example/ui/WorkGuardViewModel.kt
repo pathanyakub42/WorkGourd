@@ -103,6 +103,14 @@ class WorkGuardViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun refreshStatusOnly() {
+        val status = deviceOwnerManager.getStatus()
+        transientState.value = transientState.value.copy(
+            deviceOwnerStatus = status,
+            lastSyncSummary = if (!status.isDeviceOwner) null else transientState.value.lastSyncSummary,
+        )
+    }
+
     private fun autoApplyIfOwner() {
         val status = deviceOwnerManager.getStatus()
         transientState.value = transientState.value.copy(deviceOwnerStatus = status)

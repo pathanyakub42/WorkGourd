@@ -1,0 +1,143 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 4 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // Verified email-based role helpers (prevents email spoofing via email_verified == true)
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'yakubpathanf@gmail.com';
+    }
+
+    function isManagedDeviceAccount() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'unknown258056@gmail.com';
+    }
+
+    function isValidCommand(cmd) {
+      return cmd in ['NONE', 'APPLY', 'LOCK_SCREEN', 'RELEASE_OWNER'];
+    }
+
+    function isValidManagedDevice(data) {
+      return data.deviceUid is string && data.deviceUid.size() >= 1 && data.deviceUid.size() <= 128
+        && data.deviceEmail is string && data.deviceEmail == 'unknown258056@gmail.com'
+        && data.adminEmail is string && data.adminEmail == 'yakubpathanf@gmail.com'
+        && data.deviceLabel is string && data.deviceLabel.size() >= 1 && data.deviceLabel.size() <= 60
+        && data.androidVersion is string && data.androidVersion.size() >= 1 && data.androidVersion.size() <= 40
+        && data.ownerActive is bool
+        && data.adminActive is bool
+        && data.blockFactoryReset is bool
+        && data.lockWifi is bool
+        && data.blockChromeIncognito is bool
+        && data.blockUninstall is bool
+        && data.lockedPackages is list && data.lockedPackages.size() <= 40
+        && (data.lockedPackages.size() == 0 || data.lockedPackages[0] is string)
+        && data.remoteCommand is string && isValidCommand(data.remoteCommand)
+        && data.commandNonce is int && data.commandNonce >= 0 && data.commandNonce <= 1000000000
+        && data.lastSyncSummary is string && data.lastSyncSummary.size() <= 200
+        && data.createdAt is timestamp && data.createdAt <= request.time
+        && data.updatedAt is timestamp && data.updatedAt <= request.time
+        && data.lastSeenAt is timestamp && data.lastSeenAt <= request.time;
+    }
+
+    // --- Managed Devices Collection ---
+    match /managed_devices/{deviceId} {
+
+      allow get: if isSignedIn()
+        && isValidId(deviceId)
+        && (isAdmin() || (isManagedDeviceAccount() && existing().deviceUid == request.auth.uid));
+
+      // Query alignment: Admin queries .whereEqualTo("adminEmail", "yakubpathanf@gmail.com")
+      allow list: if isAdmin() && existing().adminEmail == 'yakubpathanf@gmail.com';
+
+      allow create: if isManagedDeviceAccount()
+        && isValidId(deviceId)
+        && isValidManagedDevice(incoming())
+        && incoming().deviceUid == request.auth.uid
+        && incoming().remoteCommand == 'NONE'
+        && incoming().commandNonce == 0
+        && incoming().keys().hasAll([
+          'deviceUid', 'deviceEmail', 'adminEmail', 'deviceLabel', 'androidVersion',
+          'ownerActive', 'adminActive', 'blockFactoryReset', 'lockWifi',
+          'blockChromeIncognito', 'blockUninstall', 'lockedPackages',
+          'remoteCommand', 'commandNonce', 'lastSyncSummary',
+          'createdAt', 'updatedAt', 'lastSeenAt'
+        ])
+        && incoming().keys().hasOnly([
+          'deviceUid', 'deviceEmail', 'adminEmail', 'deviceLabel', 'androidVersion',
+          'ownerActive', 'adminActive', 'blockFactoryReset', 'lockWifi',
+          'blockChromeIncognito', 'blockUninstall', 'lockedPackages',
+          'remoteCommand', 'commandNonce', 'lastSyncSummary',
+          'createdAt', 'updatedAt', 'lastSeenAt'
+        ]);
+
+      allow update: if isSignedIn()
+        && isValidId(deviceId)
+        && isValidManagedDevice(incoming())
+        && incoming().deviceUid == existing().deviceUid
+        && incoming().deviceEmail == existing().deviceEmail
+        && incoming().adminEmail == existing().adminEmail
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Tier 1: Owner Admin updates policy toggles, label, or dispatches a remote command
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'deviceLabel',
+              'blockFactoryReset',
+              'lockWifi',
+              'blockChromeIncognito',
+              'blockUninstall',
+              'lockedPackages',
+              'remoteCommand',
+              'commandNonce',
+              'updatedAt'
+            ])
+          )
+          ||
+          // Tier 2: Enrolled Managed Device can only report status & acknowledge command back to NONE
+          (
+            isManagedDeviceAccount()
+            && existing().deviceUid == request.auth.uid
+            && incoming().remoteCommand == 'NONE'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'deviceLabel',
+              'androidVersion',
+              'ownerActive',
+              'adminActive',
+              'remoteCommand',
+              'lastSyncSummary',
+              'lastSeenAt',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(deviceId);
+    }
+  }
+}
