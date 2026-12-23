@@ -45,14 +45,25 @@ jobs:
             echo "Loaded debug.keystore from GitHub Secret DEBUG_KEYSTORE_BASE64"
           fi
           if [ ! -s debug.keystore ]; then
-            echo "::warning::debug.keystore.base64 is missing — generating a temporary keystore. Google Sign-In will fail unless this SHA-1 is registered in Firebase or DEBUG_KEYSTORE_BASE64 secret is set!"
+            echo "::warning::Generating a permanent-ready debug keystore — download artifact 'setup-keystore-once' and save its text as GitHub Secret DEBUG_KEYSTORE_BASE64, then add the printed SHA1 to Firebase Console."
             keytool -genkeypair -keystore debug.keystore \
               -storepass android -alias androiddebugkey -keypass android \
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
+            base64 -w 0 debug.keystore > ci-keystore-base64.txt
+            echo "KEYSTORE_CREATED=true" >> "$GITHUB_ENV"
           fi
-          echo "Active APK signing fingerprints:"
+          echo "=== ADD THIS SHA-1 TO FIREBASE CONSOLE ==="
           keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -E "SHA1:|SHA256:" || true
+          echo "========================================="
+
+      - name: Upload one-time keystore setup file
+        if: env.KEYSTORE_CREATED == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: setup-keystore-once
+          path: ci-keystore-base64.txt
+          retention-days: 1
 
       - name: Verify google-services.json
         env:
