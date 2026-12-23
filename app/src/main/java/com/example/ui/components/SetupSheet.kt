@@ -50,6 +50,7 @@ fun SetupBottomSheet(
     signedInEmail: String?,
     accountRole: AccountRole?,
     isAuthLoading: Boolean,
+    authErrorMessage: String? = null,
     onDismiss: () -> Unit,
     onGoogleSignIn: () -> Unit,
     onSignOut: () -> Unit,
@@ -171,6 +172,21 @@ fun SetupBottomSheet(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Sign Out")
+                        }
+                    }
+
+                    if (!authErrorMessage.isNullOrBlank()) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = MaterialTheme.shapes.small,
+                            color = cs.errorContainer,
+                        ) {
+                            Text(
+                                text = authErrorMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onErrorContainer,
+                                modifier = Modifier.padding(10.dp),
+                            )
                         }
                     }
                 }

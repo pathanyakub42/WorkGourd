@@ -107,6 +107,7 @@ fun WorkGuardAppRoot(
 
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
     var isAuthLoading by remember { mutableStateOf(false) }
+    var authErrorMessage by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
@@ -141,20 +142,22 @@ fun WorkGuardAppRoot(
 
     val handleSignIn: () -> Unit = {
         isAuthLoading = true
+        authErrorMessage = null
         onGoogleSignInClicked(
             context = context,
             credentialManager = credentialManager,
             scope = scope,
             onAuthSuccess = {
                 isAuthLoading = false
+                authErrorMessage = null
                 val signedIn = Firebase.auth.currentUser
                 currentUser = signedIn
                 if (signedIn != null) {
                     val r = CloudRoles.resolveRole(signedIn.email, signedIn.isEmailVerified)
                     if (r == AccountRole.UNAUTHORIZED) {
-                        scope.launch {
-                            snackbarHostState.showSnackbar("Account not authorized for WorkGuard Cloud.")
-                        }
+                        val msg = "Account ${signedIn.email ?: ""} is not authorized (use yakubpathanf@gmail.com or unknown258056@gmail.com)."
+                        authErrorMessage = msg
+                        scope.launch { snackbarHostState.showSnackbar(msg) }
                     } else {
                         localViewModel.closeSetupSheet()
                     }
@@ -162,15 +165,25 @@ fun WorkGuardAppRoot(
             },
             onAuthError = { msg ->
                 isAuthLoading = false
+                authErrorMessage = msg
                 scope.launch { snackbarHostState.showSnackbar(msg) }
             },
-            onAuthCancelled = {
+            onAuthCancelled = { detail ->
                 isAuthLoading = false
+                authErrorMessage = buildString {
+                    append("Sign-in cancelled")
+                    if (!detail.isNullOrBlank()) {
+                        append(": ")
+                        append(detail)
+                    }
+                    append(" — If you didn't cancel, the APK signing key (SHA-1) may not match Firebase.")
+                }
             },
         )
     }
 
     val handleSignOut: () -> Unit = {
+        authErrorMessage = null
         signOutFromCloud(credentialManager, scope) {
             currentUser = null
             scope.launch { snackbarHostState.showSnackbar("Signed out from Cloud") }
@@ -243,6 +256,7 @@ fun WorkGuardAppRoot(
             signedInEmail = user?.email,
             accountRole = role,
             isAuthLoading = isAuthLoading,
+            authErrorMessage = authErrorMessage,
             onDismiss = localViewModel::closeSetupSheet,
             onGoogleSignIn = handleSignIn,
             onSignOut = handleSignOut,
