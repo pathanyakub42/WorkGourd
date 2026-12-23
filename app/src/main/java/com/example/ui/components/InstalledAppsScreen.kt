@@ -392,6 +392,13 @@ fun InstalledAppsScreen(
                         items(filteredRows, key = { "${selectedTab}_${it.packageName}" }) { row ->
                             val isLocked = row.packageName in draftLocked
                             Surface(
+                                onClick = {
+                                    draftLocked = if (isLocked) {
+                                        draftLocked - row.packageName
+                                    } else {
+                                        draftLocked + row.packageName
+                                    }
+                                },
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = MaterialTheme.shapes.medium,
                                 color = if (isLocked) cs.errorContainer.copy(alpha = 0.25f) else cs.surface,

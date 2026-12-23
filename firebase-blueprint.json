@@ -103,6 +103,10 @@
           "type": "boolean",
           "description": "Blocks SD card and USB OTG external storage via DISALLOW_MOUNT_PHYSICAL_MEDIA."
         },
+        "lockAppOpenWithPin": {
+          "type": "boolean",
+          "description": "Requires the local Admin PIN before opening the WorkGuard UI on the managed phone (background sync stays active)."
+        },
         "batteryPercent": {
           "type": "integer",
           "description": "Latest device battery percentage (0-100, or -1 if unavailable)."

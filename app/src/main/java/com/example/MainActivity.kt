@@ -85,11 +85,14 @@ import com.example.cloud.onGoogleSignInClicked
 import com.example.cloud.signOutFromCloud
 import com.example.policy.DeviceOwnerManager
 import com.example.policy.InstalledAppsScanner
+import com.example.security.PinSecurityManager
+import com.example.security.SecuritySettings
 import com.example.ui.CloudControlViewModel
 import com.example.ui.CloudSyncStatus
 import com.example.ui.PinModalMode
 import com.example.ui.WorkGuardUiState
 import com.example.ui.WorkGuardViewModel
+import com.example.ui.components.AppOpenPinGateScreen
 import com.example.ui.components.OwnerConsoleScreen
 import com.example.ui.components.PinDialog
 import com.example.ui.components.SetupBottomSheet
@@ -287,12 +290,34 @@ fun WorkGuardAppRoot(
                 val syncStatus by cloudViewModel.localDeviceStatus.collectAsStateWithLifecycle()
                 val usbDebuggingLocked by cloudViewModel.usbDebuggingLocked.collectAsStateWithLifecycle()
                 val locationSharingEnabled by cloudViewModel.locationSharingEnabled.collectAsStateWithLifecycle()
+                val remotePinLock by cloudViewModel.lockAppOpenWithPin.collectAsStateWithLifecycle()
+                val pinSecurityManager = remember(context) {
+                    PinSecurityManager(context.applicationContext)
+                }
+                val localSecuritySettings by pinSecurityManager.settingsFlow
+                    .collectAsStateWithLifecycle(initialValue = SecuritySettings())
+                var isAppUnlocked by remember(user.uid) { mutableStateOf(false) }
+
+                LaunchedEffect(syncStatus is CloudSyncStatus.Connected, remotePinLock) {
+                    if (syncStatus is CloudSyncStatus.Connected &&
+                        localSecuritySettings.lockAppOpenWithPin != remotePinLock
+                    ) {
+                        pinSecurityManager.setLockAppOpenWithPin(remotePinLock)
+                    }
+                }
+
                 val lifecycleOwner = LocalLifecycleOwner.current
                 DisposableEffect(lifecycleOwner, cloudViewModel) {
                     val observer = LifecycleEventObserver { _, event ->
-                        if (event == Lifecycle.Event.ON_RESUME) {
-                            hasLocationPermission = LiveLocationHelper.hasLocationPermission(context)
-                            cloudViewModel.retrySyncIfError()
+                        when (event) {
+                            Lifecycle.Event.ON_RESUME -> {
+                                hasLocationPermission = LiveLocationHelper.hasLocationPermission(context)
+                                cloudViewModel.retrySyncIfError()
+                            }
+                            Lifecycle.Event.ON_STOP -> {
+                                isAppUnlocked = false
+                            }
+                            else -> Unit
                         }
                     }
                     lifecycleOwner.lifecycle.addObserver(observer)
@@ -303,24 +328,40 @@ fun WorkGuardAppRoot(
                         snackbarHostState.showSnackbar(msg)
                     }
                 }
-                WorkGuardMinimalScreen(
-                    state = state,
-                    syncStatus = syncStatus,
-                    usbDebuggingLocked = usbDebuggingLocked,
-                    locationSharingOn = locationSharingEnabled && hasLocationPermission,
-                    locationPermissionMissing = locationSharingEnabled && !hasLocationPermission,
-                    snackbarHostState = snackbarHostState,
-                    onAdminClick = localViewModel::requestAdminAccess,
-                    onRetryCloudSync = cloudViewModel::retrySync,
-                    onGrantLocationClick = {
-                        permissionsLauncher.launch(
-                            arrayOf(
-                                Manifest.permission.ACCESS_FINE_LOCATION,
-                                Manifest.permission.ACCESS_COARSE_LOCATION,
-                            ),
-                        )
-                    },
-                )
+
+                val shouldRequirePin =
+                    if (syncStatus is CloudSyncStatus.Connected) {
+                        remotePinLock
+                    } else {
+                        remotePinLock || localSecuritySettings.lockAppOpenWithPin
+                    }
+
+                if (shouldRequirePin && !isAppUnlocked) {
+                    AppOpenPinGateScreen(
+                        hasAdminPin = localSecuritySettings.hasAdminPin,
+                        pinSecurityManager = pinSecurityManager,
+                        onUnlocked = { isAppUnlocked = true },
+                    )
+                } else {
+                    WorkGuardMinimalScreen(
+                        state = state,
+                        syncStatus = syncStatus,
+                        usbDebuggingLocked = usbDebuggingLocked,
+                        locationSharingOn = locationSharingEnabled && hasLocationPermission,
+                        locationPermissionMissing = locationSharingEnabled && !hasLocationPermission,
+                        snackbarHostState = snackbarHostState,
+                        onAdminClick = localViewModel::requestAdminAccess,
+                        onRetryCloudSync = cloudViewModel::retrySync,
+                        onGrantLocationClick = {
+                            permissionsLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                                ),
+                            )
+                        },
+                    )
+                }
             }
         }
     } else {

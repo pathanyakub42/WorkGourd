@@ -67,7 +67,7 @@ class DeviceOwnerManager(private val context: Context) {
         private const val CHROME_PACKAGE = "com.android.chrome"
 
         const val FOCUS_MESSAGE_SHORT =
-            "Please focus on work • कृपया काम पर ध्यान दें • કૃપા કરીને કામ પર ધ્યાન આપો"
+            "Please focus on work\nकृपया काम पर ध्यान दें\nકૃપા કરીને કામ પર ધ્યાન આપો"
 
         const val FOCUS_MESSAGE_LONG =
             "Please focus on work. This app or option is locked by company policy.\n" +
@@ -140,168 +140,99 @@ class DeviceOwnerManager(private val context: Context) {
 
             var enabled = 0
             var skipped = 0
+            val currentRestrictions = try {
+                dpm.getUserRestrictions(adminComponent)
+            } catch (_: Exception) {
+                Bundle()
+            }
+
+            fun setRestrictionIfNeeded(key: String, shouldEnable: Boolean) {
+                val alreadyEnabled = currentRestrictions.getBoolean(key, false)
+                if (shouldEnable) {
+                    if (!alreadyEnabled) {
+                        dpm.addUserRestriction(adminComponent, key)
+                    }
+                    enabled++
+                } else if (alreadyEnabled) {
+                    dpm.clearUserRestriction(adminComponent, key)
+                }
+            }
 
             // Wi-Fi config edits & ON/OFF toggle (Android 13 / API 33+)
-            if (config.lockWifi) {
-                dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_WIFI)
-                enabled++
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_CHANGE_WIFI_STATE)
-                    enabled++
-                } else {
-                    skipped++
-                }
-            } else {
-                dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_WIFI)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_CHANGE_WIFI_STATE)
-                }
+            setRestrictionIfNeeded(UserManager.DISALLOW_CONFIG_WIFI, config.lockWifi)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                setRestrictionIfNeeded(UserManager.DISALLOW_CHANGE_WIFI_STATE, config.lockWifi)
+            } else if (config.lockWifi) {
+                skipped++
             }
 
             // Always block mobile network changes in company policy
-            dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS)
-            enabled++
+            setRestrictionIfNeeded(UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS, true)
 
             // Block or allow "Erase all data" (Factory Reset) in Settings
-            if (config.blockFactoryReset) {
-                dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_FACTORY_RESET)
-                enabled++
-            } else {
-                dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_FACTORY_RESET)
-            }
+            setRestrictionIfNeeded(UserManager.DISALLOW_FACTORY_RESET, config.blockFactoryReset)
 
             // Block or allow installing APKs from Chrome / Files / unknown sources (Play Store always works)
-            if (config.blockUnknownInstalls) {
-                dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
-                enabled++
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY)
-                    enabled++
-                }
-            } else {
-                dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY)
-                }
+            setRestrictionIfNeeded(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES, config.blockUnknownInstalls)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                setRestrictionIfNeeded(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY, config.blockUnknownInstalls)
             }
 
             // Block or allow Airplane Mode & Location changes (API 28+)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                if (config.blockAirplaneMode) {
-                    dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_AIRPLANE_MODE)
-                    enabled++
-                } else {
-                    dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_AIRPLANE_MODE)
-                }
+                setRestrictionIfNeeded(UserManager.DISALLOW_AIRPLANE_MODE, config.blockAirplaneMode)
                 if (config.lockLocation) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        try {
-                            dpm.setLocationEnabled(adminComponent, true)
-                        } catch (_: Exception) {
-                            // Some OEM builds may restrict programmatic location toggle
-                        }
-                    }
-                    dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_LOCATION)
-                    enabled++
-                } else {
-                    dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_LOCATION)
+                    ensureSystemLocationEnabled()
                 }
+                setRestrictionIfNeeded(UserManager.DISALLOW_CONFIG_LOCATION, config.lockLocation)
             } else {
                 skipped += 2
             }
 
             // Optional USB Debugging / Developer Options lock (default OFF)
-            if (config.lockUsbDebugging) {
-                dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_DEBUGGING_FEATURES)
-                enabled++
-            } else {
-                dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_DEBUGGING_FEATURES)
-            }
+            setRestrictionIfNeeded(UserManager.DISALLOW_DEBUGGING_FEATURES, config.lockUsbDebugging)
 
             // Prevent Force Stop / Clear Data / App Control tampering in Settings (default OFF)
-            if (config.lockAppControls) {
-                dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_APPS_CONTROL)
-                enabled++
-            } else {
-                dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_APPS_CONTROL)
-            }
+            setRestrictionIfNeeded(UserManager.DISALLOW_APPS_CONTROL, config.lockAppControls)
 
             // Block Safe Boot bypass
-            if (config.blockSafeBoot) {
-                dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_SAFE_BOOT)
-                enabled++
-            } else {
-                dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_SAFE_BOOT)
-            }
+            setRestrictionIfNeeded(UserManager.DISALLOW_SAFE_BOOT, config.blockSafeBoot)
 
             // Block adding/removing accounts or creating guest/secondary users (default OFF)
-            if (config.blockAddAccounts) {
-                dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_MODIFY_ACCOUNTS)
-                dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_ADD_USER)
-                enabled += 2
-            } else {
-                dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_MODIFY_ACCOUNTS)
-                dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_ADD_USER)
-            }
+            setRestrictionIfNeeded(UserManager.DISALLOW_MODIFY_ACCOUNTS, config.blockAddAccounts)
+            setRestrictionIfNeeded(UserManager.DISALLOW_ADD_USER, config.blockAddAccounts)
 
             // Block Wi-Fi Hotspot / Tethering (default OFF)
-            if (config.blockHotspot) {
-                dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_TETHERING)
-                enabled++
-            } else {
-                dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_TETHERING)
-            }
+            setRestrictionIfNeeded(UserManager.DISALLOW_CONFIG_TETHERING, config.blockHotspot)
 
             // Block USB file transfer (charging still works, default OFF)
-            if (config.blockUsbTransfer) {
-                dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_USB_FILE_TRANSFER)
-                enabled++
-            } else {
-                dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_USB_FILE_TRANSFER)
-            }
+            setRestrictionIfNeeded(UserManager.DISALLOW_USB_FILE_TRANSFER, config.blockUsbTransfer)
 
             // Lock Date & Time settings (API 28+)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                if (config.blockDateTimeChange) {
-                    dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_DATE_TIME)
-                    enabled++
-                } else {
-                    dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_DATE_TIME)
-                }
+                setRestrictionIfNeeded(UserManager.DISALLOW_CONFIG_DATE_TIME, config.blockDateTimeChange)
             } else {
                 skipped++
             }
 
             // Block screenshots & screen recording (default OFF)
             try {
-                dpm.setScreenCaptureDisabled(adminComponent, config.blockScreenCapture)
+                if (dpm.getScreenCaptureDisabled(adminComponent) != config.blockScreenCapture) {
+                    dpm.setScreenCaptureDisabled(adminComponent, config.blockScreenCapture)
+                }
                 if (config.blockScreenCapture) enabled++
             } catch (_: Exception) {
                 skipped++
             }
 
             // Block Bluetooth usage & configuration (default OFF)
-            if (config.blockBluetooth) {
-                dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_BLUETOOTH)
-                enabled++
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_BLUETOOTH)
-                    enabled++
-                }
-            } else {
-                dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_BLUETOOTH)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_BLUETOOTH)
-                }
+            setRestrictionIfNeeded(UserManager.DISALLOW_CONFIG_BLUETOOTH, config.blockBluetooth)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                setRestrictionIfNeeded(UserManager.DISALLOW_BLUETOOTH, config.blockBluetooth)
             }
 
             // Block SD card / USB OTG external storage mounting (default OFF)
-            if (config.blockExternalStorage) {
-                dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA)
-                enabled++
-            } else {
-                dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA)
-            }
+            setRestrictionIfNeeded(UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA, config.blockExternalStorage)
 
             // Chrome Incognito + SafeSearch + adult site filter
             if (config.blockChromeIncognito) {
@@ -322,9 +253,13 @@ class DeviceOwnerManager(private val context: Context) {
             // Lock WorkGuard Location & Notification permissions ON so users cannot revoke them in Settings
             enabled += setManagedRuntimePermissionsLocked(config.lockLocationPermission)
 
-            // Trilingual IT admin message for restricted settings/options
-            dpm.setShortSupportMessage(adminComponent, FOCUS_MESSAGE_SHORT)
-            dpm.setLongSupportMessage(adminComponent, FOCUS_MESSAGE_LONG)
+            // Trilingual IT admin message for restricted settings/options (only update when changed)
+            if (dpm.getShortSupportMessage(adminComponent)?.toString() != FOCUS_MESSAGE_SHORT) {
+                dpm.setShortSupportMessage(adminComponent, FOCUS_MESSAGE_SHORT)
+            }
+            if (dpm.getLongSupportMessage(adminComponent)?.toString() != FOCUS_MESSAGE_LONG) {
+                dpm.setLongSupportMessage(adminComponent, FOCUS_MESSAGE_LONG)
+            }
 
             PolicyApplyResult.Applied(
                 suspendedCount = (safeLocked.size - failed.count { it in safeLocked }).coerceAtLeast(0),
@@ -418,6 +353,15 @@ class DeviceOwnerManager(private val context: Context) {
         var applied = 0
         for (perm in perms) {
             try {
+                val currentState = dpm.getPermissionGrantState(
+                    adminComponent,
+                    context.packageName,
+                    perm,
+                )
+                if (currentState == grantState) {
+                    if (lockGranted) applied++
+                    continue
+                }
                 val ok = dpm.setPermissionGrantState(
                     adminComponent,
                     context.packageName,
@@ -439,6 +383,8 @@ class DeviceOwnerManager(private val context: Context) {
         if (!dpm.isDeviceOwnerApp(context.packageName)) return false
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
         return try {
+            val lm = context.getSystemService(Context.LOCATION_SERVICE) as? android.location.LocationManager
+            if (lm?.isLocationEnabled == true) return true
             dpm.setLocationEnabled(adminComponent, true)
             true
         } catch (_: Exception) {

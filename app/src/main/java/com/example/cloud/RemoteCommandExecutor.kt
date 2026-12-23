@@ -18,6 +18,26 @@ object RemoteCommandExecutor {
         WorkGuardDatabase.DEFAULT_APP_CATALOG.map { it.packageName }
     }
 
+    private val nonceLock = Any()
+    @Volatile
+    private var lastClaimedNonce: Long = -1L
+
+    /**
+     * Atomically claims a command nonce so CloudControlViewModel and CloudSyncService
+     * never execute the same remote command twice at the same time.
+     */
+    fun tryClaimCommandNonce(nonce: Long): Boolean {
+        if (nonce <= 0L) return true
+        return synchronized(nonceLock) {
+            if (nonce == lastClaimedNonce) {
+                false
+            } else {
+                lastClaimedNonce = nonce
+                true
+            }
+        }
+    }
+
     fun readBatteryPercent(context: Context): Int {
         return try {
             val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager

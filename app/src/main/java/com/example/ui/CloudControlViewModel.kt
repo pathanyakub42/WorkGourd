@@ -66,6 +66,9 @@ class CloudControlViewModel(
     private val _locationSharingEnabled = MutableStateFlow(true)
     val locationSharingEnabled: StateFlow<Boolean> = _locationSharingEnabled.asStateFlow()
 
+    private val _lockAppOpenWithPin = MutableStateFlow(false)
+    val lockAppOpenWithPin: StateFlow<Boolean> = _lockAppOpenWithPin.asStateFlow()
+
     private var activeDeviceId: String? = null
     private var inFlightCommandNonce: Long = -1L
     private var syncJob: Job? = null
@@ -191,23 +194,30 @@ class CloudControlViewModel(
     private suspend fun handleRemoteDocument(deviceId: String, doc: ManagedDeviceDoc) {
         _usbDebuggingLocked.value = doc.lockUsbDebugging
         _locationSharingEnabled.value = doc.shareLiveLocation
+        _lockAppOpenWithPin.value = doc.lockAppOpenWithPin
         val cmd = doc.parsedCommand
         if (cmd == RemoteCommand.NONE) return
         if (doc.commandNonce > 0L && doc.commandNonce == inFlightCommandNonce) return
+        if (!RemoteCommandExecutor.tryClaimCommandNonce(doc.commandNonce)) return
         inFlightCommandNonce = doc.commandNonce
 
-        val refreshedInstalled = scanInstalledApps()
-        val updatedNewApps = RemoteCommandExecutor.detectNewInstalledApps(
-            previousInstalled = doc.installedApps,
-            currentInstalled = refreshedInstalled,
-            existingAlerts = doc.newInstalledApps,
-            selfPackageName = "com.aistudio.workguard.bqzmpk",
-        )
+        val needsFreshScan = cmd == RemoteCommand.REFRESH_APPS || cmd == RemoteCommand.RELEASE_OWNER
+        val installedForCommand = if (needsFreshScan) scanInstalledApps() else doc.installedApps
         val summary = RemoteCommandExecutor.executeCommand(
             deviceOwnerManager = deviceOwnerManager,
             doc = doc,
-            refreshedInstalled = refreshedInstalled,
+            refreshedInstalled = installedForCommand,
         )
+        val updatedNewApps = if (needsFreshScan) {
+            RemoteCommandExecutor.detectNewInstalledApps(
+                previousInstalled = doc.installedApps,
+                currentInstalled = installedForCommand,
+                existingAlerts = doc.newInstalledApps,
+                selfPackageName = "com.aistudio.workguard.bqzmpk",
+            )
+        } else {
+            null
+        }
         val updatedStatus = deviceOwnerManager.getStatus()
         if (cmd == RemoteCommand.RELEASE_OWNER && !updatedStatus.isDeviceOwner) {
             _usbDebuggingLocked.value = false
@@ -217,7 +227,7 @@ class CloudControlViewModel(
             deviceId = deviceId,
             ownerActive = updatedStatus.isDeviceOwner,
             adminActive = updatedStatus.isAdminActive,
-            installedApps = refreshedInstalled,
+            installedApps = installedForCommand,
             newInstalledApps = updatedNewApps,
             batteryPercent = battery,
             summary = summary,
@@ -245,6 +255,7 @@ class CloudControlViewModel(
         blockScreenCapture: Boolean = device.blockScreenCapture,
         blockBluetooth: Boolean = device.blockBluetooth,
         blockExternalStorage: Boolean = device.blockExternalStorage,
+        lockAppOpenWithPin: Boolean = device.lockAppOpenWithPin,
         shareLiveLocation: Boolean = device.shareLiveLocation,
         lockedPackages: List<String> = device.lockedPackages,
         newInstalledApps: List<String> = device.newInstalledApps,
@@ -272,6 +283,7 @@ class CloudControlViewModel(
                 blockScreenCapture = blockScreenCapture,
                 blockBluetooth = blockBluetooth,
                 blockExternalStorage = blockExternalStorage,
+                lockAppOpenWithPin = lockAppOpenWithPin,
                 shareLiveLocation = shareLiveLocation,
                 lockedPackages = lockedPackages,
                 newInstalledApps = newInstalledApps,

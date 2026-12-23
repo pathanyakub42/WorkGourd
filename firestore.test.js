@@ -46,6 +46,7 @@ function validDevicePayload(ts) {
     blockScreenCapture: false,
     blockBluetooth: false,
     blockExternalStorage: false,
+    lockAppOpenWithPin: false,
     batteryPercent: 85,
     shareLiveLocation: true,
     locationSharingActive: true,
@@ -82,6 +83,7 @@ function legacyDevicePayload(ts) {
   delete full.blockScreenCapture;
   delete full.blockBluetooth;
   delete full.blockExternalStorage;
+  delete full.lockAppOpenWithPin;
   delete full.batteryPercent;
   delete full.shareLiveLocation;
   delete full.locationSharingActive;
@@ -280,6 +282,12 @@ test("Managed device can enroll itself and report status, but cannot modify poli
       updatedAt: new Date(Date.now() - 400),
     })
   );
+  await assertFails(
+    dev.collection("managed_devices").doc(DEVICE_ID).update({
+      lockAppOpenWithPin: true,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
   // Device CANNOT toggle admin's shareLiveLocation or write out-of-range coordinates
   await assertFails(
     dev.collection("managed_devices").doc(DEVICE_ID).update({
@@ -343,6 +351,7 @@ test("Verified admin can list filtered devices, update policy, dispatch commands
       blockScreenCapture: true,
       blockBluetooth: true,
       blockExternalStorage: true,
+      lockAppOpenWithPin: true,
       locationHistory: [],
       newInstalledApps: [],
       lockedPackages: ["com.google.android.youtube", "com.whatsapp", "com.phonepe.app"],

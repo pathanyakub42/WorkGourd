@@ -74,6 +74,7 @@ data class ManagedDeviceDoc(
     val blockScreenCapture: Boolean = false,
     val blockBluetooth: Boolean = false,
     val blockExternalStorage: Boolean = false,
+    val lockAppOpenWithPin: Boolean = false,
     val batteryPercent: Int = -1,
     val shareLiveLocation: Boolean = true,
     val locationSharingActive: Boolean = false,

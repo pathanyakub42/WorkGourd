@@ -25,6 +25,7 @@ import com.example.R
 import com.example.data.WorkGuardDatabase
 import com.example.policy.DeviceOwnerManager
 import com.example.policy.InstalledAppsScanner
+import com.example.security.PinSecurityManager
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
@@ -54,7 +55,7 @@ class CloudSyncService : Service() {
     private var isLocationTracking: Boolean = false
     private var lastUploadedLocMs: Long = 0L
     private var lastUploadedLoc: Location? = null
-    private var currentStatusText: String = "Connected to Owner Console"
+    private var currentStatusText: String = "Active in background"
     private var packageReceiverRegistered: Boolean = false
 
     private val packageAddedReceiver = object : BroadcastReceiver() {
@@ -203,7 +204,9 @@ class CloudSyncService : Service() {
             try {
                 val repo = CloudControlRepository(applicationContext)
                 val deviceOwnerManager = DeviceOwnerManager(applicationContext)
+                val pinSecurityManager = PinSecurityManager(applicationContext)
                 val identityStore = DeviceIdentityStore(applicationContext)
+                var lastSyncedPinLock: Boolean? = null
                 val deviceId = identityStore.getOrCreateDeviceId()
                 activeRepo = repo
                 activeDeviceId = deviceId
@@ -246,43 +249,57 @@ class CloudSyncService : Service() {
                         if (doc.lockLocation) {
                             deviceOwnerManager.ensureSystemLocationEnabled()
                         }
+                        if (lastSyncedPinLock != doc.lockAppOpenWithPin) {
+                            lastSyncedPinLock = doc.lockAppOpenWithPin
+                            pinSecurityManager.setLockAppOpenWithPin(doc.lockAppOpenWithPin)
+                        }
                         syncLocationTracking(repo, deviceId, doc.shareLiveLocation)
 
                         val cmd = doc.parsedCommand
                         if (cmd == RemoteCommand.NONE) return@collect
                         if (doc.commandNonce > 0L && doc.commandNonce == lastHandledNonce) return@collect
+                        if (!RemoteCommandExecutor.tryClaimCommandNonce(doc.commandNonce)) return@collect
                         lastHandledNonce = doc.commandNonce
 
-                        val refreshedInstalled = InstalledAppsScanner.encodeForCloud(
-                            InstalledAppsScanner.scanInstalledApps(applicationContext),
-                        )
-                        val updatedNewApps = RemoteCommandExecutor.detectNewInstalledApps(
-                            previousInstalled = doc.installedApps,
-                            currentInstalled = refreshedInstalled,
-                            existingAlerts = doc.newInstalledApps,
-                            selfPackageName = applicationContext.packageName,
-                        )
                         if (cmd == RemoteCommand.REFRESH_LOCATION) {
                             pushImmediateLocation(repo, deviceId, doc.shareLiveLocation)
+                        }
+
+                        // Execute lock/unlock APPLY immediately using cached app list (no PackageManager scan delay!)
+                        val needsFreshScan = cmd == RemoteCommand.REFRESH_APPS || cmd == RemoteCommand.RELEASE_OWNER
+                        val installedForCommand = if (needsFreshScan) {
+                            InstalledAppsScanner.encodeForCloud(
+                                InstalledAppsScanner.scanInstalledApps(applicationContext),
+                            )
+                        } else {
+                            doc.installedApps
                         }
                         val summary = RemoteCommandExecutor.executeCommand(
                             deviceOwnerManager = deviceOwnerManager,
                             doc = doc,
-                            refreshedInstalled = refreshedInstalled,
+                            refreshedInstalled = installedForCommand,
                         )
+                        val updatedNewApps = if (needsFreshScan) {
+                            RemoteCommandExecutor.detectNewInstalledApps(
+                                previousInstalled = doc.installedApps,
+                                currentInstalled = installedForCommand,
+                                existingAlerts = doc.newInstalledApps,
+                                selfPackageName = applicationContext.packageName,
+                            )
+                        } else {
+                            null
+                        }
                         val updatedStatus = deviceOwnerManager.getStatus()
                         val updatedBattery = RemoteCommandExecutor.readBatteryPercent(applicationContext)
                         repo.acknowledgeCommand(
                             deviceId = deviceId,
                             ownerActive = updatedStatus.isDeviceOwner,
                             adminActive = updatedStatus.isAdminActive,
-                            installedApps = refreshedInstalled,
+                            installedApps = installedForCommand,
                             newInstalledApps = updatedNewApps,
                             batteryPercent = updatedBattery,
                             summary = summary,
                         )
-                        currentStatusText = summary.ifBlank { "Policy synced" }
-                        refreshNotification()
                         if (cmd == RemoteCommand.RELEASE_OWNER && !updatedStatus.isDeviceOwner) {
                             stopLocationUpdates()
                             stopSelf()
@@ -347,7 +364,7 @@ class CloudSyncService : Service() {
             }
             if (registered) {
                 isLocationTracking = true
-                currentStatusText = "Live location is being shared with Owner Console"
+                currentStatusText = "Tap to open WorkGuard"
                 refreshNotification()
                 pushImmediateLocation(repo, deviceId, true)
             } else {
@@ -358,9 +375,9 @@ class CloudSyncService : Service() {
         } else if (!shouldTrack && isLocationTracking) {
             stopLocationUpdates()
             currentStatusText = if (!enabledByAdmin) {
-                "Cloud sync active • Location sharing paused by admin"
+                "Location sharing paused"
             } else {
-                "Cloud sync active • Allow Location permission to share"
+                "Waiting for location permission"
             }
             refreshNotification()
             serviceScope.launch {
@@ -507,6 +524,7 @@ class CloudSyncService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
+            .setShowWhen(false)
             .setContentIntent(pi)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_MIN)

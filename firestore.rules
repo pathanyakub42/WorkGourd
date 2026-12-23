@@ -67,6 +67,7 @@ service cloud.firestore {
         && (!('blockScreenCapture' in data) || data.blockScreenCapture is bool)
         && (!('blockBluetooth' in data) || data.blockBluetooth is bool)
         && (!('blockExternalStorage' in data) || data.blockExternalStorage is bool)
+        && (!('lockAppOpenWithPin' in data) || data.lockAppOpenWithPin is bool)
         && (!('batteryPercent' in data) || (data.batteryPercent is int && data.batteryPercent >= -1 && data.batteryPercent <= 100))
         && (!('shareLiveLocation' in data) || data.shareLiveLocation is bool)
         && (!('locationSharingActive' in data) || data.locationSharingActive is bool)
@@ -118,7 +119,7 @@ service cloud.firestore {
           'blockAirplaneMode', 'lockLocation', 'blockUnknownInstalls', 'lockUsbDebugging',
           'lockAppControls', 'blockSafeBoot', 'blockAddAccounts', 'blockHotspot',
           'blockUsbTransfer', 'blockDateTimeChange',
-          'blockScreenCapture', 'blockBluetooth', 'blockExternalStorage',
+          'blockScreenCapture', 'blockBluetooth', 'blockExternalStorage', 'lockAppOpenWithPin',
           'batteryPercent',
           'shareLiveLocation', 'locationSharingActive', 'locationLat', 'locationLng',
           'locationAccuracyM', 'locationAddress', 'locationUpdatedAt', 'locationHistory',
@@ -157,6 +158,7 @@ service cloud.firestore {
               'blockScreenCapture',
               'blockBluetooth',
               'blockExternalStorage',
+              'lockAppOpenWithPin',
               'shareLiveLocation',
               'locationHistory',
               'newInstalledApps',

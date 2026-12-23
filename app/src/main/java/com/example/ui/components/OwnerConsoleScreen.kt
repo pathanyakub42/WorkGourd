@@ -320,6 +320,9 @@ fun OwnerConsoleScreen(
                                     onToggleExternalStorage = { enabled ->
                                         cloudViewModel.updatePolicy(device, blockExternalStorage = enabled)
                                     },
+                                    onToggleAppOpenPinLock = { enabled ->
+                                        cloudViewModel.updatePolicy(device, lockAppOpenWithPin = enabled)
+                                    },
                                     onToggleLiveLocation = { enabled ->
                                         cloudViewModel.updatePolicy(device, shareLiveLocation = enabled)
                                     },
@@ -539,6 +542,7 @@ private fun ManagedDeviceCard(
     onToggleScreenCapture: (Boolean) -> Unit,
     onToggleBluetooth: (Boolean) -> Unit,
     onToggleExternalStorage: (Boolean) -> Unit,
+    onToggleAppOpenPinLock: (Boolean) -> Unit,
     onToggleLiveLocation: (Boolean) -> Unit,
     onRefreshLocation: () -> Unit,
     onClearLocationHistory: () -> Unit,
@@ -695,6 +699,7 @@ private fun ManagedDeviceCard(
             PolicyToggleRow("Block Screenshots & Recording", "Stop screen captures across apps", device.blockScreenCapture, !isBusy, onToggleScreenCapture)
             PolicyToggleRow("Block Bluetooth", "Disable Bluetooth pairing and file sharing", device.blockBluetooth, !isBusy, onToggleBluetooth)
             PolicyToggleRow("Block SD Card / OTG Pendrive", "Disable mounting external storage media", device.blockExternalStorage, !isBusy, onToggleExternalStorage)
+            PolicyToggleRow("Lock WorkGuard with PIN", "Require Admin PIN to open WorkGuard (sync stays ON)", device.lockAppOpenWithPin, !isBusy, onToggleAppOpenPinLock)
 
             HorizontalDivider(color = cs.outlineVariant)
 
