@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.cloud.CloudRoles
 import com.example.cloud.CloudUiState
+import com.example.cloud.LocationTrailPoint
 import com.example.cloud.ManagedDeviceDoc
 import com.example.cloud.RemoteCommand
 import com.example.data.WorkGuardDatabase
@@ -310,11 +311,41 @@ fun OwnerConsoleScreen(
                                     onToggleDateTime = { enabled ->
                                         cloudViewModel.updatePolicy(device, blockDateTimeChange = enabled)
                                     },
+                                    onToggleScreenCapture = { enabled ->
+                                        cloudViewModel.updatePolicy(device, blockScreenCapture = enabled)
+                                    },
+                                    onToggleBluetooth = { enabled ->
+                                        cloudViewModel.updatePolicy(device, blockBluetooth = enabled)
+                                    },
+                                    onToggleExternalStorage = { enabled ->
+                                        cloudViewModel.updatePolicy(device, blockExternalStorage = enabled)
+                                    },
                                     onToggleLiveLocation = { enabled ->
                                         cloudViewModel.updatePolicy(device, shareLiveLocation = enabled)
                                     },
                                     onRefreshLocation = {
                                         cloudViewModel.sendCommand(device, RemoteCommand.REFRESH_LOCATION)
+                                    },
+                                    onClearLocationHistory = {
+                                        cloudViewModel.clearLocationHistory(device)
+                                    },
+                                    onLockNewApp = { entry ->
+                                        val pkg = entry.substringBefore('|')
+                                        val nextLocked = (device.lockedPackages + pkg).distinct()
+                                        val nextAlerts = device.newInstalledApps.filterNot { it.substringBefore('|') == pkg }
+                                        cloudViewModel.updatePolicy(
+                                            device = device,
+                                            lockedPackages = nextLocked,
+                                            newInstalledApps = nextAlerts,
+                                        )
+                                    },
+                                    onDismissNewApp = { entry ->
+                                        val pkg = entry.substringBefore('|')
+                                        val nextAlerts = device.newInstalledApps.filterNot { it.substringBefore('|') == pkg }
+                                        cloudViewModel.dismissNewAppAlerts(device, nextAlerts)
+                                    },
+                                    onDismissAllNewApps = {
+                                        cloudViewModel.dismissNewAppAlerts(device, emptyList())
                                     },
                                     onOpenInstalledApps = { appsScreenDeviceId = device.id },
                                     onApplyNow = { cloudViewModel.sendCommand(device, RemoteCommand.APPLY) },
@@ -505,8 +536,15 @@ private fun ManagedDeviceCard(
     onToggleHotspot: (Boolean) -> Unit,
     onToggleUsbTransfer: (Boolean) -> Unit,
     onToggleDateTime: (Boolean) -> Unit,
+    onToggleScreenCapture: (Boolean) -> Unit,
+    onToggleBluetooth: (Boolean) -> Unit,
+    onToggleExternalStorage: (Boolean) -> Unit,
     onToggleLiveLocation: (Boolean) -> Unit,
     onRefreshLocation: () -> Unit,
+    onClearLocationHistory: () -> Unit,
+    onLockNewApp: (String) -> Unit,
+    onDismissNewApp: (String) -> Unit,
+    onDismissAllNewApps: () -> Unit,
     onOpenInstalledApps: () -> Unit,
     onApplyNow: () -> Unit,
     onLockScreen: () -> Unit,
@@ -620,11 +658,22 @@ private fun ManagedDeviceCard(
                 )
             }
 
+            if (device.newInstalledApps.isNotEmpty()) {
+                NewAppAlertsBanner(
+                    newApps = device.newInstalledApps,
+                    enabled = !isBusy,
+                    onLockApp = onLockNewApp,
+                    onDismissApp = onDismissNewApp,
+                    onDismissAll = onDismissAllNewApps,
+                )
+            }
+
             LiveLocationBox(
                 device = device,
                 isBusy = isBusy,
                 onToggleSharing = onToggleLiveLocation,
                 onRefreshLocation = onRefreshLocation,
+                onClearHistory = onClearLocationHistory,
             )
 
             HorizontalDivider(color = cs.outlineVariant)
@@ -643,6 +692,9 @@ private fun ManagedDeviceCard(
             PolicyToggleRow("Block Hotspot / Tethering", "Prevent sharing mobile internet", device.blockHotspot, !isBusy, onToggleHotspot)
             PolicyToggleRow("Block USB File Transfer", "Charging stays ON; blocks PC data copy", device.blockUsbTransfer, !isBusy, onToggleUsbTransfer)
             PolicyToggleRow("Lock Date & Time", "Prevent changing system clock", device.blockDateTimeChange, !isBusy, onToggleDateTime)
+            PolicyToggleRow("Block Screenshots & Recording", "Stop screen captures across apps", device.blockScreenCapture, !isBusy, onToggleScreenCapture)
+            PolicyToggleRow("Block Bluetooth", "Disable Bluetooth pairing and file sharing", device.blockBluetooth, !isBusy, onToggleBluetooth)
+            PolicyToggleRow("Block SD Card / OTG Pendrive", "Disable mounting external storage media", device.blockExternalStorage, !isBusy, onToggleExternalStorage)
 
             HorizontalDivider(color = cs.outlineVariant)
 
@@ -737,6 +789,7 @@ private fun LiveLocationBox(
     isBusy: Boolean,
     onToggleSharing: (Boolean) -> Unit,
     onRefreshLocation: () -> Unit,
+    onClearHistory: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     val context = LocalContext.current
@@ -813,6 +866,10 @@ private fun LiveLocationBox(
 
             if (hasFix) {
                 var showFullscreenMap by remember(device.id) { mutableStateOf(false) }
+                var showRouteTrail by remember(device.id) { mutableStateOf(true) }
+                val routePoints = remember(device.locationHistory) {
+                    LocationTrailPoint.decodeAll(device.locationHistory)
+                }
                 val coordsText = String.format(java.util.Locale.US, "%.6f, %.6f", lat, lng)
                 val isLiveNow = device.shareLiveLocation && device.locationSharingActive
                 val deviceDisplayName = device.deviceLabel.ifBlank { "Work Phone" }
@@ -841,12 +898,36 @@ private fun LiveLocationBox(
                     accuracyMeters = device.locationAccuracyM,
                     isLive = isLiveNow,
                     deviceLabel = deviceDisplayName,
+                    routeHistory = routePoints,
+                    showRouteTrail = showRouteTrail,
                     onExpandClick = { showFullscreenMap = true },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(240.dp)
                         .testTag("embedded_live_map"),
                 )
+
+                if (routePoints.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        FilterChip(
+                            selected = showRouteTrail,
+                            onClick = { showRouteTrail = !showRouteTrail },
+                            label = { Text("Route trail • ${routePoints.size}") },
+                            modifier = Modifier.testTag("toggle_route_trail_chip"),
+                        )
+                        TextButton(
+                            onClick = onClearHistory,
+                            enabled = !isBusy,
+                            modifier = Modifier.testTag("clear_route_trail_button"),
+                        ) {
+                            Text("Clear Trail")
+                        }
+                    }
+                }
 
                 if (showFullscreenMap) {
                     FullscreenLiveMapDialog(
@@ -857,6 +938,8 @@ private fun LiveLocationBox(
                         address = device.locationAddress,
                         updatedText = updatedMs?.let { "Updated ${formatRelativeTime(it)}" },
                         isLive = isLiveNow,
+                        routeHistory = routePoints,
+                        showRouteTrail = showRouteTrail,
                         onOpenGoogleMaps = openGoogleMaps,
                         onDismiss = { showFullscreenMap = false },
                     )
@@ -923,6 +1006,87 @@ private fun LiveLocationBox(
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.onSurfaceVariant,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NewAppAlertsBanner(
+    newApps: List<String>,
+    enabled: Boolean,
+    onLockApp: (String) -> Unit,
+    onDismissApp: (String) -> Unit,
+    onDismissAll: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("new_app_alerts_banner"),
+        shape = MaterialTheme.shapes.medium,
+        color = cs.tertiaryContainer.copy(alpha = 0.72f),
+        border = BorderStroke(1.dp, cs.tertiary.copy(alpha = 0.45f)),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "New App Installed • ${newApps.size}",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = cs.onTertiaryContainer,
+                )
+                if (newApps.size > 1) {
+                    TextButton(
+                        onClick = onDismissAll,
+                        enabled = enabled,
+                    ) {
+                        Text("Dismiss All")
+                    }
+                }
+            }
+            newApps.take(5).forEach { entry ->
+                val pkg = entry.substringBefore('|')
+                val label = entry.substringAfter('|', pkg).ifBlank { pkg }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = cs.onTertiaryContainer,
+                        )
+                        Text(
+                            text = pkg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onTertiaryContainer.copy(alpha = 0.78f),
+                        )
+                    }
+                    TextButton(
+                        onClick = { onDismissApp(entry) },
+                        enabled = enabled,
+                    ) {
+                        Text("OK")
+                    }
+                    Button(
+                        onClick = { onLockApp(entry) },
+                        enabled = enabled,
+                        modifier = Modifier.height(48.dp),
+                    ) {
+                        Text("Lock")
+                    }
+                }
             }
         }
     }

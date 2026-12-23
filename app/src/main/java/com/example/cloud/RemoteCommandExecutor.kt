@@ -57,6 +57,9 @@ object RemoteCommandExecutor {
                     blockHotspot = doc.blockHotspot,
                     blockUsbTransfer = doc.blockUsbTransfer,
                     blockDateTimeChange = doc.blockDateTimeChange,
+                    blockScreenCapture = doc.blockScreenCapture,
+                    blockBluetooth = doc.blockBluetooth,
+                    blockExternalStorage = doc.blockExternalStorage,
                     lockLocationPermission = doc.shareLiveLocation || doc.lockLocation,
                 )
                 when (val res = deviceOwnerManager.applyBuiltInPolicy(locked, allowed, config)) {
@@ -99,5 +102,33 @@ object RemoteCommandExecutor {
             }
             RemoteCommand.NONE -> ""
         }
+    }
+
+    /**
+     * Compares previously reported apps with the latest scan and merges any newly installed apps
+     * into the admin alert queue (capped at 40 entries). Returns null if no baseline exists yet.
+     */
+    fun detectNewInstalledApps(
+        previousInstalled: List<String>,
+        currentInstalled: List<String>,
+        existingAlerts: List<String>,
+        selfPackageName: String,
+    ): List<String>? {
+        if (previousInstalled.isEmpty()) return null
+        val previousPkgs = previousInstalled.map { it.substringBefore('|') }.toSet()
+        val protectedPkgs = setOf(selfPackageName, InstalledAppsScanner.PLAY_STORE_PACKAGE)
+        val newlyAdded = currentInstalled.filter { entry ->
+            val pkg = entry.substringBefore('|')
+            pkg.isNotBlank() && pkg !in previousPkgs && pkg !in protectedPkgs
+        }
+        if (newlyAdded.isEmpty()) return existingAlerts
+        val mergedByPkg = LinkedHashMap<String, String>()
+        (newlyAdded + existingAlerts).forEach { entry ->
+            val pkg = entry.substringBefore('|')
+            if (pkg.isNotBlank() && pkg !in protectedPkgs) {
+                mergedByPkg.putIfAbsent(pkg, entry)
+            }
+        }
+        return mergedByPkg.values.take(40)
     }
 }

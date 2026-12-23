@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="2.6"
+        android:scaleY="2.6"
+        android:translateX="22.8"
+        android:translateY="22.8">
+        <!-- Bold transparent-background shield + padlock silhouette for Android Themed Icons -->
+        <path
+            android:fillColor="#000000"
+            android:fillType="evenOdd"
+            android:pathData="M12,2 L4,5.4 V11.2 C4,16.5 7.4,21.2 12,22.5 C16.6,21.2 20,16.5 20,11.2 V5.4 Z M9,11 H15 C15.55,11 16,11.45 16,12 V15.6 C16,16.15 15.55,16.6 15,16.6 H9 C8.45,16.6 8,16.15 8,15.6 V12 C8,11.45 8.45,11 9,11 Z M10,11 V9.4 C10,8.1 10.9,7.1 12,7.1 C13.1,7.1 14,8.1 14,9.4 V11 H15.2 V9.4 C15.2,7.4 13.8,5.9 12,5.9 C10.2,5.9 8.8,7.4 8.8,9.4 V11 Z M12,12.5 C11.4,12.5 10.95,12.95 10.95,13.55 C10.95,13.95 11.15,14.25 11.45,14.45 L11.15,15.7 H12.85 L12.55,14.45 C12.85,14.25 13.05,13.95 13.05,13.55 C13.05,12.95 12.6,12.5 12,12.5 Z" />
+    </group>
+</vector>

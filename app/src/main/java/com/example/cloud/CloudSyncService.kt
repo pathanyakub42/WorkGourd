@@ -6,13 +6,16 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Build
+import androidx.core.content.ContextCompat
 import android.os.IBinder
 import android.os.Looper
 import android.util.Log
@@ -46,11 +49,41 @@ class CloudSyncService : Service() {
 
     private var activeDeviceId: String? = null
     private var activeRepo: CloudControlRepository? = null
+    private var latestDoc: ManagedDeviceDoc? = null
     private var locationManager: LocationManager? = null
     private var isLocationTracking: Boolean = false
     private var lastUploadedLocMs: Long = 0L
     private var lastUploadedLoc: Location? = null
     private var currentStatusText: String = "Connected to Owner Console"
+    private var packageReceiverRegistered: Boolean = false
+
+    private val packageAddedReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != Intent.ACTION_PACKAGE_ADDED) return
+            if (intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return
+            val repo = activeRepo ?: return
+            val deviceId = activeDeviceId ?: return
+            val doc = latestDoc ?: return
+            serviceScope.launch {
+                val refreshed = InstalledAppsScanner.encodeForCloud(
+                    InstalledAppsScanner.scanInstalledApps(applicationContext),
+                )
+                val nextAlerts = RemoteCommandExecutor.detectNewInstalledApps(
+                    previousInstalled = doc.installedApps,
+                    currentInstalled = refreshed,
+                    existingAlerts = doc.newInstalledApps,
+                    selfPackageName = applicationContext.packageName,
+                ) ?: return@launch
+                if (nextAlerts != doc.newInstalledApps || refreshed != doc.installedApps) {
+                    repo.reportInstalledAppsSnapshot(
+                        deviceId = deviceId,
+                        installedApps = refreshed,
+                        newInstalledApps = nextAlerts,
+                    )
+                }
+            }
+        }
+    }
 
     private val locationListener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
@@ -71,6 +104,25 @@ class CloudSyncService : Service() {
         super.onCreate()
         locationManager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
         ensureNotificationChannel()
+        registerPackageAddedReceiver()
+    }
+
+    private fun registerPackageAddedReceiver() {
+        if (packageReceiverRegistered) return
+        try {
+            val filter = IntentFilter(Intent.ACTION_PACKAGE_ADDED).apply {
+                addDataScheme("package")
+            }
+            ContextCompat.registerReceiver(
+                this,
+                packageAddedReceiver,
+                filter,
+                ContextCompat.RECEIVER_EXPORTED,
+            )
+            packageReceiverRegistered = true
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to register package added receiver", e)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -85,8 +137,20 @@ class CloudSyncService : Service() {
             return START_NOT_STICKY
         }
 
+        // Ensure Device Owner locks WorkGuard's location & notification permissions ON
+        // before promoting the foreground service so Android 12+ attaches the LOCATION type cleanly.
+        DeviceOwnerManager(applicationContext).setManagedRuntimePermissionsLocked(lockGranted = true)
         val hasLocPerm = LiveLocationHelper.hasLocationPermission(applicationContext)
-        try {
+        if (!promoteForeground(hasLocPerm)) {
+            return START_NOT_STICKY
+        }
+
+        startBackgroundListener()
+        return START_STICKY
+    }
+
+    private fun promoteForeground(hasLocPerm: Boolean): Boolean {
+        return try {
             val title = if (hasLocPerm) {
                 "WorkGuard • Live Location Sharing ON"
             } else {
@@ -102,14 +166,12 @@ class CloudSyncService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
+            true
         } catch (e: Exception) {
             Log.w(TAG, "Unable to promote CloudSyncService to foreground", e)
             stopSelf()
-            return START_NOT_STICKY
+            false
         }
-
-        startBackgroundListener()
-        return START_STICKY
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
@@ -121,6 +183,14 @@ class CloudSyncService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        if (packageReceiverRegistered) {
+            try {
+                unregisterReceiver(packageAddedReceiver)
+            } catch (_: Exception) {
+                // Safe cleanup
+            }
+            packageReceiverRegistered = false
+        }
         stopLocationUpdates()
         listenerJob?.cancel()
         serviceScope.cancel()
@@ -167,10 +237,14 @@ class CloudSyncService : Service() {
                     }
                     .collect { doc ->
                         if (doc == null) return@collect
+                        latestDoc = doc
 
                         // Sync live location listener state with admin's shareLiveLocation toggle
                         if (doc.shareLiveLocation || doc.lockLocation) {
                             deviceOwnerManager.setManagedRuntimePermissionsLocked(lockGranted = true)
+                        }
+                        if (doc.lockLocation) {
+                            deviceOwnerManager.ensureSystemLocationEnabled()
                         }
                         syncLocationTracking(repo, deviceId, doc.shareLiveLocation)
 
@@ -181,6 +255,12 @@ class CloudSyncService : Service() {
 
                         val refreshedInstalled = InstalledAppsScanner.encodeForCloud(
                             InstalledAppsScanner.scanInstalledApps(applicationContext),
+                        )
+                        val updatedNewApps = RemoteCommandExecutor.detectNewInstalledApps(
+                            previousInstalled = doc.installedApps,
+                            currentInstalled = refreshedInstalled,
+                            existingAlerts = doc.newInstalledApps,
+                            selfPackageName = applicationContext.packageName,
                         )
                         if (cmd == RemoteCommand.REFRESH_LOCATION) {
                             pushImmediateLocation(repo, deviceId, doc.shareLiveLocation)
@@ -197,6 +277,7 @@ class CloudSyncService : Service() {
                             ownerActive = updatedStatus.isDeviceOwner,
                             adminActive = updatedStatus.isAdminActive,
                             installedApps = refreshedInstalled,
+                            newInstalledApps = updatedNewApps,
                             batteryPercent = updatedBattery,
                             summary = summary,
                         )
@@ -225,6 +306,7 @@ class CloudSyncService : Service() {
         val shouldTrack = enabledByAdmin && permitted
 
         if (shouldTrack && !isLocationTracking) {
+            promoteForeground(true)
             val lm = locationManager ?: return
             var registered = false
             try {
@@ -241,6 +323,16 @@ class CloudSyncService : Service() {
                 if (LiveLocationHelper.isProviderEnabledSafe(lm, LocationManager.NETWORK_PROVIDER)) {
                     lm.requestLocationUpdates(
                         LocationManager.NETWORK_PROVIDER,
+                        LOCATION_INTERVAL_MS,
+                        MIN_DISTANCE_M,
+                        locationListener,
+                        Looper.getMainLooper(),
+                    )
+                    registered = true
+                }
+                if (!registered && LiveLocationHelper.isProviderEnabledSafe(lm, LocationManager.PASSIVE_PROVIDER)) {
+                    lm.requestLocationUpdates(
+                        LocationManager.PASSIVE_PROVIDER,
                         LOCATION_INTERVAL_MS,
                         MIN_DISTANCE_M,
                         locationListener,
@@ -322,6 +414,12 @@ class CloudSyncService : Service() {
                 location.longitude,
             )
             val battery = RemoteCommandExecutor.readBatteryPercent(applicationContext)
+            val updatedHistory = buildUpdatedHistory(
+                existing = latestDoc?.locationHistory.orEmpty(),
+                lat = location.latitude,
+                lng = location.longitude,
+                nowMs = System.currentTimeMillis(),
+            )
             repo.updateLiveLocation(
                 deviceId = deviceId,
                 sharingActive = true,
@@ -329,21 +427,50 @@ class CloudSyncService : Service() {
                 longitude = location.longitude,
                 accuracyM = location.accuracy.toDouble(),
                 address = address,
+                locationHistory = updatedHistory,
                 batteryPercent = battery,
             )
         }
     }
 
+    private fun buildUpdatedHistory(
+        existing: List<String>,
+        lat: Double,
+        lng: Double,
+        nowMs: Long,
+    ): List<String>? {
+        val lastPoint = LocationTrailPoint.decodeAll(existing).lastOrNull()
+        val shouldAppend = if (lastPoint == null) {
+            true
+        } else {
+            val results = FloatArray(1)
+            Location.distanceBetween(lastPoint.latitude, lastPoint.longitude, lat, lng, results)
+            val movedMeters = results[0]
+            movedMeters >= TRAIL_MIN_DISTANCE_M || (nowMs - lastPoint.timestampMs) >= TRAIL_MIN_INTERVAL_MS
+        }
+        if (!shouldAppend) return null
+        val encoded = LocationTrailPoint.encode(lat, lng, nowMs)
+        return (existing + encoded).takeLast(MAX_TRAIL_POINTS)
+    }
+
     private fun ensureNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NotificationManager::class.java) ?: return
+            try {
+                nm.deleteNotificationChannel(LEGACY_CHANNEL_ID)
+            } catch (_: Exception) {
+                // Safe if legacy channel does not exist
+            }
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "WorkGuard Sync & Location",
-                NotificationManager.IMPORTANCE_LOW,
+                NotificationManager.IMPORTANCE_MIN,
             ).apply {
-                description = "Shows when WorkGuard cloud sync and live location sharing are active."
+                description = "Quiet ongoing status when WorkGuard cloud sync and live location sharing are active."
                 setShowBadge(false)
+                enableLights(false)
+                enableVibration(false)
+                setSound(null, null)
             }
             nm.createNotificationChannel(channel)
         }
@@ -374,24 +501,29 @@ class CloudSyncService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_workguard)
             .setContentTitle(title)
             .setContentText(statusText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setSilent(true)
             .setContentIntent(pi)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
             .build()
     }
 
     companion object {
         private const val TAG = "CloudSyncService"
-        private const val CHANNEL_ID = "workguard_cloud_sync"
+        private const val LEGACY_CHANNEL_ID = "workguard_cloud_sync"
+        private const val CHANNEL_ID = "workguard_cloud_sync_quiet"
         private const val NOTIFICATION_ID = 4201
         private const val LOCATION_INTERVAL_MS = 12_000L
         private const val MIN_UPLOAD_INTERVAL_MS = 10_000L
         private const val MIN_DISTANCE_M = 8f
+        private const val TRAIL_MIN_DISTANCE_M = 40f
+        private const val TRAIL_MIN_INTERVAL_MS = 5L * 60L * 1000L
+        private const val MAX_TRAIL_POINTS = 60
 
         fun start(context: Context) {
             val appCtx = context.applicationContext

@@ -162,14 +162,19 @@ class CloudControlRepository(
                     "blockHotspot" to false,
                     "blockUsbTransfer" to false,
                     "blockDateTimeChange" to true,
+                    "blockScreenCapture" to false,
+                    "blockBluetooth" to false,
+                    "blockExternalStorage" to false,
                     "batteryPercent" to safeBattery,
                     "shareLiveLocation" to true,
                     "locationSharingActive" to false,
+                    "locationHistory" to emptyList<String>(),
                     "lockedPackages" to defaultLockedPackages
                         .filter { it != "com.android.vending" }
                         .distinct()
                         .take(200),
                     "installedApps" to safeInstalledApps,
+                    "newInstalledApps" to emptyList<String>(),
                     "remoteCommand" to RemoteCommand.NONE.wireValue,
                     "commandNonce" to 0L,
                     "lastSyncSummary" to safeSummary,
@@ -215,6 +220,7 @@ class CloudControlRepository(
         ownerActive: Boolean,
         adminActive: Boolean,
         installedApps: List<String>,
+        newInstalledApps: List<String>? = null,
         batteryPercent: Int,
         summary: String,
     ): Result<Unit> {
@@ -222,20 +228,22 @@ class CloudControlRepository(
         return try {
             requireSignedInUid()
             val docRef = db.collection(COLLECTION_DEVICES).document(deviceId)
-            docRef.update(
-                mapOf(
-                    "deviceLabel" to currentDeviceLabel(),
-                    "androidVersion" to currentAndroidVersion(),
-                    "ownerActive" to ownerActive,
-                    "adminActive" to adminActive,
-                    "batteryPercent" to batteryPercent.coerceIn(-1, 100),
-                    "installedApps" to installedApps.distinct().take(200),
-                    "remoteCommand" to RemoteCommand.NONE.wireValue,
-                    "lastSyncSummary" to summary.take(200),
-                    "lastSeenAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                ),
-            ).await()
+            val updates = mutableMapOf<String, Any>(
+                "deviceLabel" to currentDeviceLabel(),
+                "androidVersion" to currentAndroidVersion(),
+                "ownerActive" to ownerActive,
+                "adminActive" to adminActive,
+                "batteryPercent" to batteryPercent.coerceIn(-1, 100),
+                "installedApps" to installedApps.distinct().take(200),
+                "remoteCommand" to RemoteCommand.NONE.wireValue,
+                "lastSyncSummary" to summary.take(200),
+                "lastSeenAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            if (newInstalledApps != null) {
+                updates["newInstalledApps"] = newInstalledApps.distinct().take(40)
+            }
+            docRef.update(updates).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -264,8 +272,12 @@ class CloudControlRepository(
         blockHotspot: Boolean = device.blockHotspot,
         blockUsbTransfer: Boolean = device.blockUsbTransfer,
         blockDateTimeChange: Boolean = device.blockDateTimeChange,
+        blockScreenCapture: Boolean = device.blockScreenCapture,
+        blockBluetooth: Boolean = device.blockBluetooth,
+        blockExternalStorage: Boolean = device.blockExternalStorage,
         shareLiveLocation: Boolean = device.shareLiveLocation,
         lockedPackages: List<String> = device.lockedPackages,
+        newInstalledApps: List<String> = device.newInstalledApps,
         deviceLabel: String = device.deviceLabel,
         command: RemoteCommand = RemoteCommand.APPLY,
     ): Result<Unit> {
@@ -278,6 +290,7 @@ class CloudControlRepository(
                 .filter { it != "com.android.vending" }
                 .distinct()
                 .take(200)
+            val safeNewApps = newInstalledApps.distinct().take(40)
             val nextNonce = (device.commandNonce + 1L).coerceAtMost(999_999_999L)
             db.collection(COLLECTION_DEVICES).document(device.id)
                 .update(
@@ -297,8 +310,12 @@ class CloudControlRepository(
                         "blockHotspot" to blockHotspot,
                         "blockUsbTransfer" to blockUsbTransfer,
                         "blockDateTimeChange" to blockDateTimeChange,
+                        "blockScreenCapture" to blockScreenCapture,
+                        "blockBluetooth" to blockBluetooth,
+                        "blockExternalStorage" to blockExternalStorage,
                         "shareLiveLocation" to shareLiveLocation,
                         "lockedPackages" to safePkgs,
+                        "newInstalledApps" to safeNewApps,
                         "remoteCommand" to command.wireValue,
                         "commandNonce" to nextNonce,
                         "updatedAt" to FieldValue.serverTimestamp(),
@@ -323,6 +340,7 @@ class CloudControlRepository(
         longitude: Double? = null,
         accuracyM: Double? = null,
         address: String? = null,
+        locationHistory: List<String>? = null,
         batteryPercent: Int? = null,
     ): Result<Unit> {
         val path = "$COLLECTION_DEVICES/$deviceId"
@@ -346,10 +364,85 @@ class CloudControlRepository(
             if (!address.isNullOrBlank()) {
                 updates["locationAddress"] = address.trim().take(200)
             }
+            if (locationHistory != null) {
+                updates["locationHistory"] = locationHistory.takeLast(60)
+            }
             if (batteryPercent != null && batteryPercent in -1..100) {
                 updates["batteryPercent"] = batteryPercent
             }
             db.collection(COLLECTION_DEVICES).document(deviceId).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Device action: reports refreshed installed apps and newly detected app alerts without requiring a command.
+     */
+    suspend fun reportInstalledAppsSnapshot(
+        deviceId: String,
+        installedApps: List<String>,
+        newInstalledApps: List<String>,
+    ): Result<Unit> {
+        val path = "$COLLECTION_DEVICES/$deviceId"
+        return try {
+            requireSignedInUid()
+            db.collection(COLLECTION_DEVICES).document(deviceId).update(
+                mapOf(
+                    "installedApps" to installedApps.distinct().take(200),
+                    "newInstalledApps" to newInstalledApps.distinct().take(40),
+                    "lastSeenAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Admin action: clears the saved location route history trail for a device.
+     */
+    suspend fun clearLocationHistory(deviceId: String): Result<Unit> {
+        val path = "$COLLECTION_DEVICES/$deviceId"
+        return try {
+            requireSignedInUid()
+            db.collection(COLLECTION_DEVICES).document(deviceId).update(
+                mapOf(
+                    "locationHistory" to emptyList<String>(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Admin action: dismisses new-app alert badges without sending an APPLY command.
+     */
+    suspend fun updateNewAppAlerts(deviceId: String, remaining: List<String>): Result<Unit> {
+        val path = "$COLLECTION_DEVICES/$deviceId"
+        return try {
+            requireSignedInUid()
+            db.collection(COLLECTION_DEVICES).document(deviceId).update(
+                mapOf(
+                    "newInstalledApps" to remaining.distinct().take(40),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

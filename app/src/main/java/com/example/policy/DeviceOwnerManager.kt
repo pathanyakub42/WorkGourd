@@ -43,6 +43,9 @@ data class PolicyConfig(
     val blockHotspot: Boolean = false,
     val blockUsbTransfer: Boolean = false,
     val blockDateTimeChange: Boolean = true,
+    val blockScreenCapture: Boolean = false,
+    val blockBluetooth: Boolean = false,
+    val blockExternalStorage: Boolean = false,
     val lockLocationPermission: Boolean = true,
 )
 
@@ -191,6 +194,13 @@ class DeviceOwnerManager(private val context: Context) {
                     dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_AIRPLANE_MODE)
                 }
                 if (config.lockLocation) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        try {
+                            dpm.setLocationEnabled(adminComponent, true)
+                        } catch (_: Exception) {
+                            // Some OEM builds may restrict programmatic location toggle
+                        }
+                    }
                     dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_LOCATION)
                     enabled++
                 } else {
@@ -260,6 +270,37 @@ class DeviceOwnerManager(private val context: Context) {
                 }
             } else {
                 skipped++
+            }
+
+            // Block screenshots & screen recording (default OFF)
+            try {
+                dpm.setScreenCaptureDisabled(adminComponent, config.blockScreenCapture)
+                if (config.blockScreenCapture) enabled++
+            } catch (_: Exception) {
+                skipped++
+            }
+
+            // Block Bluetooth usage & configuration (default OFF)
+            if (config.blockBluetooth) {
+                dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_BLUETOOTH)
+                enabled++
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_BLUETOOTH)
+                    enabled++
+                }
+            } else {
+                dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_BLUETOOTH)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_BLUETOOTH)
+                }
+            }
+
+            // Block SD card / USB OTG external storage mounting (default OFF)
+            if (config.blockExternalStorage) {
+                dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA)
+                enabled++
+            } else {
+                dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA)
             }
 
             // Chrome Incognito + SafeSearch + adult site filter
@@ -332,6 +373,16 @@ class DeviceOwnerManager(private val context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_DATE_TIME)
             }
+            try {
+                dpm.setScreenCaptureDisabled(adminComponent, false)
+            } catch (_: Exception) {
+                // Safe cleanup
+            }
+            dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_CONFIG_BLUETOOTH)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_BLUETOOTH)
+            }
+            dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA)
             dpm.setApplicationRestrictions(adminComponent, CHROME_PACKAGE, Bundle())
             dpm.setUninstallBlocked(adminComponent, context.packageName, false)
             setManagedRuntimePermissionsLocked(lockGranted = false)
@@ -379,6 +430,20 @@ class DeviceOwnerManager(private val context: Context) {
             }
         }
         return applied
+    }
+
+    /**
+     * Turns system Location master toggle ON when provisioned as Device Owner (Android 11 / API 30+).
+     */
+    fun ensureSystemLocationEnabled(): Boolean {
+        if (!dpm.isDeviceOwnerApp(context.packageName)) return false
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        return try {
+            dpm.setLocationEnabled(adminComponent, true)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun removeActiveAdmin(): Result<Unit> {

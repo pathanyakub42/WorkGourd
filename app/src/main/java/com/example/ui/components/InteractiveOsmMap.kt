@@ -60,9 +60,13 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import com.example.cloud.LocationTrailPoint
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -225,6 +229,8 @@ fun InteractiveOsmMap(
     isLive: Boolean,
     deviceLabel: String,
     modifier: Modifier = Modifier,
+    routeHistory: List<LocationTrailPoint> = emptyList(),
+    showRouteTrail: Boolean = true,
     initialZoom: Int = DEFAULT_ZOOM,
     onExpandClick: (() -> Unit)? = null,
 ) {
@@ -398,6 +404,51 @@ fun InteractiveOsmMap(
             }
 
             Canvas(modifier = Modifier.fillMaxSize()) {
+                val worldWidth = maxTileIndex * tileDrawSizePx.toFloat()
+
+                // Draw recent route history polyline + stop dots behind the live marker
+                if (showRouteTrail && routeHistory.isNotEmpty()) {
+                    val screenPoints = routeHistory.map { pt ->
+                        val (wx, wy) = latLngToWorldPx(pt.latitude, pt.longitude, zoom, tileDrawSizePx)
+                        var sx = (wx - topLeftWorldX).toFloat()
+                        while (sx < -worldWidth / 2f) sx += worldWidth
+                        while (sx > worldWidth / 2f) sx -= worldWidth
+                        Offset(sx, (wy - topLeftWorldY).toFloat())
+                    } + Offset(wrappedPinX, pinScreenY)
+
+                    if (screenPoints.size >= 2) {
+                        val path = Path().apply {
+                            moveTo(screenPoints.first().x, screenPoints.first().y)
+                            for (i in 1 until screenPoints.size) {
+                                lineTo(screenPoints[i].x, screenPoints[i].y)
+                            }
+                        }
+                        drawPath(
+                            path = path,
+                            color = Color.White.copy(alpha = 0.85f),
+                            style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                        )
+                        drawPath(
+                            path = path,
+                            color = pinPrimary.copy(alpha = 0.85f),
+                            style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                        )
+                    }
+                    screenPoints.dropLast(1).forEachIndexed { idx, ptOffset ->
+                        val isStart = idx == 0
+                        drawCircle(
+                            color = Color.White,
+                            radius = if (isStart) 5.5.dp.toPx() else 3.5.dp.toPx(),
+                            center = ptOffset,
+                        )
+                        drawCircle(
+                            color = if (isStart) Color(0xFF1E8E3E) else pinPrimary.copy(alpha = 0.75f),
+                            radius = if (isStart) 3.5.dp.toPx() else 2.2.dp.toPx(),
+                            center = ptOffset,
+                        )
+                    }
+                }
+
                 val pinCenter = Offset(wrappedPinX, pinScreenY)
 
                 // Accuracy radius circle
@@ -602,6 +653,8 @@ fun FullscreenLiveMapDialog(
     address: String,
     updatedText: String?,
     isLive: Boolean,
+    routeHistory: List<LocationTrailPoint> = emptyList(),
+    showRouteTrail: Boolean = true,
     onOpenGoogleMaps: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -638,6 +691,9 @@ fun FullscreenLiveMapDialog(
                         Text(
                             text = buildString {
                                 append(if (isLive) "Live GPS tracking" else "Last known location")
+                                if (showRouteTrail && routeHistory.isNotEmpty()) {
+                                    append(" • ${routeHistory.size} trail stops")
+                                }
                                 if (!updatedText.isNullOrBlank()) {
                                     append(" • $updatedText")
                                 }
@@ -664,6 +720,8 @@ fun FullscreenLiveMapDialog(
                     accuracyMeters = accuracyMeters,
                     isLive = isLive,
                     deviceLabel = deviceLabel,
+                    routeHistory = routeHistory,
+                    showRouteTrail = showRouteTrail,
                     initialZoom = DEFAULT_ZOOM,
                     modifier = Modifier
                         .fillMaxWidth()

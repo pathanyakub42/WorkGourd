@@ -197,6 +197,12 @@ class CloudControlViewModel(
         inFlightCommandNonce = doc.commandNonce
 
         val refreshedInstalled = scanInstalledApps()
+        val updatedNewApps = RemoteCommandExecutor.detectNewInstalledApps(
+            previousInstalled = doc.installedApps,
+            currentInstalled = refreshedInstalled,
+            existingAlerts = doc.newInstalledApps,
+            selfPackageName = "com.aistudio.workguard.bqzmpk",
+        )
         val summary = RemoteCommandExecutor.executeCommand(
             deviceOwnerManager = deviceOwnerManager,
             doc = doc,
@@ -212,6 +218,7 @@ class CloudControlViewModel(
             ownerActive = updatedStatus.isDeviceOwner,
             adminActive = updatedStatus.isAdminActive,
             installedApps = refreshedInstalled,
+            newInstalledApps = updatedNewApps,
             batteryPercent = battery,
             summary = summary,
         )
@@ -235,8 +242,12 @@ class CloudControlViewModel(
         blockHotspot: Boolean = device.blockHotspot,
         blockUsbTransfer: Boolean = device.blockUsbTransfer,
         blockDateTimeChange: Boolean = device.blockDateTimeChange,
+        blockScreenCapture: Boolean = device.blockScreenCapture,
+        blockBluetooth: Boolean = device.blockBluetooth,
+        blockExternalStorage: Boolean = device.blockExternalStorage,
         shareLiveLocation: Boolean = device.shareLiveLocation,
         lockedPackages: List<String> = device.lockedPackages,
+        newInstalledApps: List<String> = device.newInstalledApps,
         deviceLabel: String = device.deviceLabel,
     ) {
         if (role != AccountRole.ADMIN) return
@@ -258,8 +269,12 @@ class CloudControlViewModel(
                 blockHotspot = blockHotspot,
                 blockUsbTransfer = blockUsbTransfer,
                 blockDateTimeChange = blockDateTimeChange,
+                blockScreenCapture = blockScreenCapture,
+                blockBluetooth = blockBluetooth,
+                blockExternalStorage = blockExternalStorage,
                 shareLiveLocation = shareLiveLocation,
                 lockedPackages = lockedPackages,
+                newInstalledApps = newInstalledApps,
                 deviceLabel = deviceLabel,
                 command = RemoteCommand.APPLY,
             )
@@ -268,6 +283,32 @@ class CloudControlViewModel(
                 _events.tryEmit("Policy sent to ${deviceLabel.ifBlank { "device" }}")
             } else {
                 _events.tryEmit(res.exceptionOrNull()?.message ?: "Failed to update policy.")
+            }
+        }
+    }
+
+    fun clearLocationHistory(device: ManagedDeviceDoc) {
+        if (role != AccountRole.ADMIN) return
+        viewModelScope.launch {
+            markBusy(device.id, true)
+            val res = repository.clearLocationHistory(device.id)
+            markBusy(device.id, false)
+            if (res.isSuccess) {
+                _events.tryEmit("Location route history cleared")
+            } else {
+                _events.tryEmit(res.exceptionOrNull()?.message ?: "Failed to clear history.")
+            }
+        }
+    }
+
+    fun dismissNewAppAlerts(device: ManagedDeviceDoc, remaining: List<String>) {
+        if (role != AccountRole.ADMIN) return
+        viewModelScope.launch {
+            markBusy(device.id, true)
+            val res = repository.updateNewAppAlerts(device.id, remaining)
+            markBusy(device.id, false)
+            if (res.isFailure) {
+                _events.tryEmit(res.exceptionOrNull()?.message ?: "Failed to update alerts.")
             }
         }
     }

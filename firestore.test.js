@@ -43,6 +43,9 @@ function validDevicePayload(ts) {
     blockHotspot: false,
     blockUsbTransfer: false,
     blockDateTimeChange: true,
+    blockScreenCapture: false,
+    blockBluetooth: false,
+    blockExternalStorage: false,
     batteryPercent: 85,
     shareLiveLocation: true,
     locationSharingActive: true,
@@ -51,8 +54,10 @@ function validDevicePayload(ts) {
     locationAccuracyM: 12.5,
     locationAddress: "Ahmedabad, Gujarat",
     locationUpdatedAt: ts,
+    locationHistory: ["23.022505,72.571362,1700000000000"],
     lockedPackages: ["com.google.android.youtube", "com.instagram.android"],
     installedApps: ["com.google.android.youtube|YouTube", "com.whatsapp|WhatsApp"],
+    newInstalledApps: [],
     remoteCommand: "NONE",
     commandNonce: 0,
     lastSyncSummary: "Policy active",
@@ -74,6 +79,9 @@ function legacyDevicePayload(ts) {
   delete full.blockHotspot;
   delete full.blockUsbTransfer;
   delete full.blockDateTimeChange;
+  delete full.blockScreenCapture;
+  delete full.blockBluetooth;
+  delete full.blockExternalStorage;
   delete full.batteryPercent;
   delete full.shareLiveLocation;
   delete full.locationSharingActive;
@@ -82,7 +90,9 @@ function legacyDevicePayload(ts) {
   delete full.locationAccuracyM;
   delete full.locationAddress;
   delete full.locationUpdatedAt;
+  delete full.locationHistory;
   delete full.installedApps;
+  delete full.newInstalledApps;
   return full;
 }
 
@@ -236,7 +246,7 @@ test("Managed device can enroll itself and report status, but cannot modify poli
       updatedAt: new Date(Date.now() - 500),
     })
   );
-  // Device can report valid live location updates
+  // Device can report valid live location updates, route history, and new app alerts
   await assertSucceeds(
     dev.collection("managed_devices").doc(DEVICE_ID).update({
       locationSharingActive: true,
@@ -244,9 +254,30 @@ test("Managed device can enroll itself and report status, but cannot modify poli
       locationLng: 72.5802,
       locationAccuracyM: 9.0,
       locationAddress: "Navrangpura, Ahmedabad",
+      locationHistory: ["23.022505,72.571362,1700000000000", "23.030100,72.580200,1700000300000"],
+      newInstalledApps: ["com.example.game|New Game"],
       locationUpdatedAt: new Date(Date.now() - 500),
       lastSeenAt: new Date(Date.now() - 500),
       updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  // Device CANNOT toggle screenshot, Bluetooth, or external storage locks
+  await assertFails(
+    dev.collection("managed_devices").doc(DEVICE_ID).update({
+      blockScreenCapture: true,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(
+    dev.collection("managed_devices").doc(DEVICE_ID).update({
+      blockBluetooth: true,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(
+    dev.collection("managed_devices").doc(DEVICE_ID).update({
+      blockExternalStorage: true,
+      updatedAt: new Date(Date.now() - 400),
     })
   );
   // Device CANNOT toggle admin's shareLiveLocation or write out-of-range coordinates
@@ -309,6 +340,11 @@ test("Verified admin can list filtered devices, update policy, dispatch commands
       blockHotspot: true,
       blockUsbTransfer: true,
       blockDateTimeChange: true,
+      blockScreenCapture: true,
+      blockBluetooth: true,
+      blockExternalStorage: true,
+      locationHistory: [],
+      newInstalledApps: [],
       lockedPackages: ["com.google.android.youtube", "com.whatsapp", "com.phonepe.app"],
       remoteCommand: "APPLY",
       commandNonce: 1,

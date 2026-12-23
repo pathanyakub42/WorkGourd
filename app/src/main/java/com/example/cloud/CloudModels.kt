@@ -71,6 +71,9 @@ data class ManagedDeviceDoc(
     val blockHotspot: Boolean = false,
     val blockUsbTransfer: Boolean = false,
     val blockDateTimeChange: Boolean = true,
+    val blockScreenCapture: Boolean = false,
+    val blockBluetooth: Boolean = false,
+    val blockExternalStorage: Boolean = false,
     val batteryPercent: Int = -1,
     val shareLiveLocation: Boolean = true,
     val locationSharingActive: Boolean = false,
@@ -79,8 +82,10 @@ data class ManagedDeviceDoc(
     val locationAccuracyM: Double? = null,
     val locationAddress: String = "",
     @ServerTimestamp val locationUpdatedAt: Timestamp? = null,
+    val locationHistory: List<String> = emptyList(),
     val lockedPackages: List<String> = emptyList(),
     val installedApps: List<String> = emptyList(),
+    val newInstalledApps: List<String> = emptyList(),
     val remoteCommand: String = RemoteCommand.NONE.wireValue,
     val commandNonce: Long = 0L,
     val lastSyncSummary: String = "",
@@ -90,6 +95,28 @@ data class ManagedDeviceDoc(
 ) {
     val parsedCommand: RemoteCommand
         get() = RemoteCommand.fromRaw(remoteCommand)
+}
+
+data class LocationTrailPoint(
+    val latitude: Double,
+    val longitude: Double,
+    val timestampMs: Long,
+) {
+    companion object {
+        fun encode(lat: Double, lng: Double, timestampMs: Long): String =
+            String.format(java.util.Locale.US, "%.6f,%.6f,%d", lat, lng, timestampMs)
+
+        fun decodeAll(rawList: List<String>): List<LocationTrailPoint> =
+            rawList.mapNotNull { entry ->
+                val parts = entry.split(',')
+                if (parts.size < 2) return@mapNotNull null
+                val lat = parts[0].toDoubleOrNull() ?: return@mapNotNull null
+                val lng = parts[1].toDoubleOrNull() ?: return@mapNotNull null
+                if (lat !in -90.0..90.0 || lng !in -180.0..180.0) return@mapNotNull null
+                val ts = parts.getOrNull(2)?.toLongOrNull() ?: 0L
+                LocationTrailPoint(lat, lng, ts)
+            }
+    }
 }
 
 sealed interface CloudUiState<out T> {
