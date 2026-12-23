@@ -812,7 +812,56 @@ private fun LiveLocationBox(
             }
 
             if (hasFix) {
+                var showFullscreenMap by remember(device.id) { mutableStateOf(false) }
                 val coordsText = String.format(java.util.Locale.US, "%.6f, %.6f", lat, lng)
+                val isLiveNow = device.shareLiveLocation && device.locationSharingActive
+                val deviceDisplayName = device.deviceLabel.ifBlank { "Work Phone" }
+                val openGoogleMaps = {
+                    val label = Uri.encode(deviceDisplayName)
+                    val geoUri = Uri.parse("geo:$lat,$lng?q=$lat,$lng($label)")
+                    val mapsIntent = Intent(Intent.ACTION_VIEW, geoUri)
+                    val webFallback = Intent(
+                        Intent.ACTION_VIEW,
+                        Uri.parse("https://maps.google.com/?q=$lat,$lng"),
+                    )
+                    try {
+                        context.startActivity(mapsIntent)
+                    } catch (_: Exception) {
+                        try {
+                            context.startActivity(webFallback)
+                        } catch (_: Exception) {
+                            // No maps/browser installed
+                        }
+                    }
+                }
+
+                InteractiveOsmMap(
+                    latitude = lat,
+                    longitude = lng,
+                    accuracyMeters = device.locationAccuracyM,
+                    isLive = isLiveNow,
+                    deviceLabel = deviceDisplayName,
+                    onExpandClick = { showFullscreenMap = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(240.dp)
+                        .testTag("embedded_live_map"),
+                )
+
+                if (showFullscreenMap) {
+                    FullscreenLiveMapDialog(
+                        deviceLabel = deviceDisplayName,
+                        latitude = lat,
+                        longitude = lng,
+                        accuracyMeters = device.locationAccuracyM,
+                        address = device.locationAddress,
+                        updatedText = updatedMs?.let { "Updated ${formatRelativeTime(it)}" },
+                        isLive = isLiveNow,
+                        onOpenGoogleMaps = openGoogleMaps,
+                        onDismiss = { showFullscreenMap = false },
+                    )
+                }
+
                 if (device.locationAddress.isNotBlank()) {
                     Text(
                         text = device.locationAddress,
@@ -850,24 +899,7 @@ private fun LiveLocationBox(
                     }
                 }
                 OutlinedButton(
-                    onClick = {
-                        val label = Uri.encode(device.deviceLabel.ifBlank { "Work Phone" })
-                        val geoUri = Uri.parse("geo:$lat,$lng?q=$lat,$lng($label)")
-                        val mapsIntent = Intent(Intent.ACTION_VIEW, geoUri)
-                        val webFallback = Intent(
-                            Intent.ACTION_VIEW,
-                            Uri.parse("https://maps.google.com/?q=$lat,$lng"),
-                        )
-                        try {
-                            context.startActivity(mapsIntent)
-                        } catch (_: Exception) {
-                            try {
-                                context.startActivity(webFallback)
-                            } catch (_: Exception) {
-                                // No maps/browser installed
-                            }
-                        }
-                    },
+                    onClick = openGoogleMaps,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
